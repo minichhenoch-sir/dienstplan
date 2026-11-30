@@ -1,0 +1,62 @@
+# Erneuert die App-Store-Screenshots (Ordner screenshots/) bei jeder Änderung an der App.
+# Die info.xml verweist auf diese Bilder im Repo – der App Store zeigt so immer den aktuellen Stand.
+name: Screenshots
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'appinfo/**'
+      - 'lib/**'
+      - 'js/**'
+      - 'css/**'
+      - 'templates/**'
+      - 'img/**'
+      - 'tools/screenshots/**'
+      - '.github/workflows/screenshots.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Europe/Berlin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: sqlite3, pdo_sqlite, gd, zip, intl, mbstring, curl, xml, posix
+          coverage: none
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Playwright installieren
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Screenshots erzeugen
+        run: tools/screenshots/run.sh screenshots
+
+      - name: Geänderte Screenshots committen
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add screenshots
+          if git diff --cached --quiet; then
+            echo 'Keine Änderung an den Screenshots.'
+          else
+            git commit -m 'Screenshots aktualisieren'
+            git push
+          fi

@@ -1,7 +1,7 @@
 # Änderungen
 
 ## 0.9.48 – in Arbeit
-- **Vorbereitung App Store:** info.xml mit englischem Namen, Kurztext und Beschreibung (Deutsch bleibt als Übersetzung), Lizenz als `AGPL-3.0-or-later` (Pflicht für Nextcloud über 30), Lizenztext `LICENSE`, `.gitignore`; Links zu Website, Fehlermeldungen und Repository (GitHub). Funktion der App unverändert.
+- **Vorbereitung App Store:** info.xml mit englischem Namen, Kurztext und Beschreibung (Deutsch bleibt als Übersetzung), Lizenz als `AGPL-3.0-or-later` (Pflicht für Nextcloud über 30), Lizenztext `LICENSE`, `.gitignore`; Links zu Website, Fehlermeldungen und Repository (GitHub); sechs Screenshots (`screenshots/`), die ein GitHub-Ablauf bei jeder Änderung an der App neu aufnimmt (Test-Nextcloud mit erfundenen Daten, `tools/screenshots/`). Funktion der App unverändert.
 
 ## 0.9.47 – 2026-11-30
 - **Farbe je Platz:** In den Dienst-Einstellungen hat jeder Platz eine eigene Farbe (z. B. Mischpult blau, Aufnahme grün). Ohne eigene Wahl leitet die App sie aus der Dienstfarbe ab (Platz 1 = Dienstfarbe, weitere Plätze mit verschobenem Farbton); „auto“ setzt eine eigene Farbe zurück. Die Platzfarbe erscheint in Karte, Kalender (Woche/Tag), Plan-Übersicht, „Wochen × Personen“, Balken der Mitglieder, Platz-Auswahl und im Druck (Spaltenkopf der Tabelle, Linie unter den Namen im Kalender, Marken in „Wochen“, „Je Person“).

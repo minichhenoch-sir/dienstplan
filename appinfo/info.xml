@@ -25,6 +25,12 @@
     <website>https://github.com/minichhenoch-sir/dienstplan</website>
     <bugs>https://github.com/minichhenoch-sir/dienstplan/issues</bugs>
     <repository type="git">https://github.com/minichhenoch-sir/dienstplan.git</repository>
+    <screenshot>https://raw.githubusercontent.com/minichhenoch-sir/dienstplan/main/screenshots/01-kalender.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/minichhenoch-sir/dienstplan/main/screenshots/02-liste.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/minichhenoch-sir/dienstplan/main/screenshots/03-plan-uebersicht.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/minichhenoch-sir/dienstplan/main/screenshots/04-dienste.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/minichhenoch-sir/dienstplan/main/screenshots/05-meine-dienste.png</screenshot>
+    <screenshot>https://raw.githubusercontent.com/minichhenoch-sir/dienstplan/main/screenshots/06-handy.png</screenshot>
     <dependencies>
         <php min-version="8.1"/>
         <nextcloud min-version="30" max-version="35"/>
