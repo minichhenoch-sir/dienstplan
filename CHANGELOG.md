@@ -1,0 +1,237 @@
+# Änderungen
+
+## 0.9.48 – in Arbeit
+- **Vorbereitung App Store:** info.xml mit englischem Namen, Kurztext und Beschreibung (Deutsch bleibt als Übersetzung), Lizenz als `AGPL-3.0-or-later` (Pflicht für Nextcloud über 30), Lizenztext `LICENSE`, `.gitignore`; Links zu Website, Fehlermeldungen und Repository (GitHub). Funktion der App unverändert.
+
+## 0.9.47 – 2026-11-30
+- **Farbe je Platz:** In den Dienst-Einstellungen hat jeder Platz eine eigene Farbe (z. B. Mischpult blau, Aufnahme grün). Ohne eigene Wahl leitet die App sie aus der Dienstfarbe ab (Platz 1 = Dienstfarbe, weitere Plätze mit verschobenem Farbton); „auto“ setzt eine eigene Farbe zurück. Die Platzfarbe erscheint in Karte, Kalender (Woche/Tag), Plan-Übersicht, „Wochen × Personen“, Balken der Mitglieder, Platz-Auswahl und im Druck (Spaltenkopf der Tabelle, Linie unter den Namen im Kalender, Marken in „Wochen“, „Je Person“).
+- **Rhythmus je Dienst** (Dienste → Einstellungen → Rhythmus): kein fester Rhythmus (wie bisher faire Verteilung) · **„alle N Wochen“ als Ziel** · **„alle N Wochen“ fest** (früher wird niemand eingeteilt – passt niemand, bleibt der Platz offen) · **fester Turnus** (die Mitglieder kommen in einer festgelegten Reihenfolge dran, nach dem letzten wieder der erste; wer nicht kann, wird übersprungen). Bei „alle N Wochen“ gibt es unter Mitglieder je Person eine eigene Wochenzahl (leer = Vorgabe des Dienstes) und optional ein Startdatum (dann feste Wochen ab diesem Tag, sonst N Wochen nach dem letzten Dienst). Beim Turnus wird die Reihenfolge unter Mitglieder mit ▲▼ festgelegt. Beim Besetzen von Hand zeigt die Auswahl, wer laut festem Rhythmus nicht dran ist.
+- **Druck in Turnus-Reihenfolge:** „Je Person“, „Wochen“ und „Für jede Person einzeln“ ordnen die Personen eines Turnus-Dienstes in der Turnus-Reihenfolge statt alphabetisch (übrige Personen danach alphabetisch).
+- **Vorrang der Dienste:** hoch / normal / niedrig (nur Gesamtverantwortliche). „Vorschlag erstellen“ teilt Dienste mit höherem Vorrang zuerst ein – wer in mehreren Diensten zur selben Zeit infrage kommt, wird für den wichtigeren eingeteilt.
+- **Vorrang der Plätze:** je Platz hoch / normal / niedrig. Der wichtigere Platz bekommt die am besten passende Person; fehlen Leute, wird er zuerst besetzt. Offen gelassen wird kein Platz, solange jemand passt.
+- **Drucken – Dienst und Plätze gekoppelt** (Mehr → Drucken und oben in der Druckansicht): Dienst abwählen wählt seine Plätze ab, Dienst anwählen alle Plätze an; einen Platz eines abgewählten Dienstes anwählen wählt den Dienst (nur mit diesem Platz) wieder an; den letzten Platz abwählen wählt den Dienst ab. In der Druckansicht stehen die Plätze aller Dienste mit mehreren Plätzen da (abgewählte Dienste ohne Haken).
+
+## 0.9.46 – 2026-11-27
+- **Einzelne Plätze auswählen:** In der Plan-Übersicht (Planen → Übersicht) und beim Drucken (Mehr → Drucken und oben in der Druckansicht) lassen sich bei Diensten mit mehreren Plätzen einzelne Plätze wählen – z. B. bei Tontechnik nur „Aufnahme“ oder nur „Mischpult“. Kalender, Liste, „Wochen × Personen“, Zählungen und alle Druck-Ansichten zeigen dann nur diese Plätze; der Drucktitel nennt sie („Tontechnik (Aufnahme)“).
+- **Kürzel mit Platz:** In „Wochen × Personen“ und im Druck „Wochen“ steht jetzt Dienst und Platz, z. B. „To Mi“ (Mischpult) und „To Au“ (Aufnahme) statt nur „To“; die Legende listet jeden Platz. Bei Diensten mit nur einem Platz bleibt es beim Dienst-Kürzel.
+
+## 0.9.45 – 2026-11-27
+- **Wochendienst – einen einzelnen Termin anders besetzen:** „Ändern“/„Besetzen“ bei einem Termin eines Wochendienstes (Einteilung je Woche) ändert jetzt nur diesen Termin; die übrigen Termine der Woche bleiben unverändert. Soll die ganze Woche wechseln, gibt es in der Auswahl den Haken „Für alle … Termine dieser Woche“ (die Vorschläge werden dann für alle Termine geprüft). Gilt auch für „Plätze tauschen“ und das Ziehen in der Plan-Übersicht: nur dieser Termin. Verantwortliche sehen bei abweichender Besetzung weiter den Hinweis „Andere Besetzung als an den übrigen Terminen dieser Woche“. Der Hinweis in der Karte heißt jetzt „Wochendienst (Einteilung je Woche)“.
+- **Drucken hat einen eigenen Reiter unter Mehr → Drucken** (vorher unter „App“): Zeitraum, Dienste (mehrere), Ansicht, „Nur meine Dienste“, **„Eigene Dienste markieren“** (an/aus) und **„Für jede Person einzeln drucken“**.
+- **Für jede Person einzeln drucken:** Die Druckansicht enthält den Plan einmal je eingeteilter Person (alphabetisch), jeweils mit „– für Name“ im Titel und ihren Diensten markiert; jede Person beginnt auf einer neuen Seite. Bei „Je Person“ steht jede Person auf eigenen Seiten. Beide Schalter gibt es auch oben in der Druckansicht; sie werden gemerkt.
+- **Markierung im Druck** jetzt als gelber Textmarker (wird mitgedruckt) statt nur fett/unterstrichen – auch bei Wochen-Einträgen im Kalender.
+
+## 0.9.44 – 2026-11-19
+- **Liste und Tagesliste: Dienste auf-/zuklappen.** Jeder Dienst eines Termins hat einen Pfeil ▸/▾ (Antippen der Zeile genügt). Zugeklappt stehen die Eingeteilten direkt hinter dem Dienst, z. B. „▸ Tontechnik  JW · HF“ – als Kürzel (Initialen, bei gleichen Initialen etwas länger) oder ausgeschrieben. Umschalten per Doppelklick bzw. Doppeltipp auf die Namen oder oben mit „Namen: Kürzel/voll“; „Alle aufklappen/zuklappen“ stellt den Grundzustand um. Die Wahl wird gemerkt. Die eigene Einteilung steht als hervorgehobenes „Du“. Beim Öffnen eines Termins (Dialog) ist alles aufgeklappt.
+- **Offene Plätze deutlich:** auch unter „Alle“ und im zugeklappten Zustand als orangefarbenes „offen“ bzw. „Ersatz gesucht“ – Antippen klappt den Dienst auf. Aufgeklappt ist ein offener Platz orange umrandet (vorher grau). Hinweise für Verantwortliche stehen zugeklappt als „⚠ Anzahl“.
+- **Tag und Woche springen zum Termin:** Beim Öffnen eines Tages (oder einer Woche) scrollt der Kalender direkt zum ersten Termin bzw. zum hervorgehobenen Termin, statt bei 7 Uhr zu stehen. Ohne Termin am heutigen Tag zur aktuellen Uhrzeit.
+- **Dienst-Einstellung „Plätze fest – nicht untereinander tauschen“** (Dienste → Einstellungen → Regeln): Bei solchen Diensten gibt es kein „Plätze tauschen“ (Knopf, Ziehen in der Karte und in der Plan-Übersicht); der Server lehnt es ebenfalls ab. Wer seinen Dienst tauscht, bekommt nur Dienste auf demselben Platz angeboten. Einteilen von Hand („Ändern“/„Besetzen“) bleibt möglich.
+
+## 0.9.43 – 2026-11-18
+- **Paket:** 0.9.41 und 0.9.42 ließen sich mit AppDrop nicht einspielen („Missing appinfo/info.xml“) – im ZIP fehlten die Ordner-Einträge. Inhalt wie 0.9.42.
+
+## 0.9.42 – 2026-11-18
+- **Termin anlegen: „Anlegen“ oder „Anlegen + Vorschlag“.** Mit Vorschlag wird nur dieser Termin gleich eingeteilt (andere Entwürfe bleiben unverändert), der Kalender springt zum Tag und hebt den Termin hervor. Unten erscheint eine Leiste mit der Einteilung und den Knöpfen „Zeigen“, „Ändern“ und „Freigeben“ – freigegeben wird nur dieser Termin.
+- **Termine aus der Nextcloud-Kalender-App:** Wird im Teamkalender „Dienstplan – <Dienst>“ ein Termin angelegt, entsteht er im Dienstplan mit diesem Dienst; im gemeinsamen Kalender „Dienstplan“ ohne Dienst. Ein Einzeltermin bleibt als Eintrag stehen (nach dem Freigeben mit den Namen), eine Serie wird in einzelne Termine für 6 Monate aufgeteilt. Einstellung unter Mehr → Einstellungen: nur anlegen (Standard), gleich einteilen (Entwurf) oder einteilen und freigeben. Verschieben im Kalender verschiebt den Termin im Dienstplan, Löschen sagt ihn ab (Eingeteilte werden informiert) – auch bei Einträgen, die der Dienstplan selbst geschrieben hat. Anlegen darf dort nur, wer den Dienst verantwortet bzw. Gesamtverantwortliche.
+- **Behoben:** „+ Neu → Einzelner Termin → Speichern“ (und andere Wechsel von einem Dialog in den nächsten) sprang im Browser zur vorherigen Seite (z. B. Nextcloud-Dashboard).
+
+## 0.9.41 – 2026-11-17
+- **Wochendienst – neue Termine in einer schon eingeteilten Woche:** Kommt in einer Woche, für die schon jemand eingeteilt ist, ein Termin dazu, nimmt „Vorschlag erstellen“ dieselbe Person (vorher wurde der neue Termin für sich eingeteilt und bekam oft jemand anderen). Gilt für Dienste „Einteilung je Woche“ und – bei Diensten je Termin – für einen Wochen-Eintrag (Mo–So) dieses Dienstes. Kann die Person am neuen Termin nicht (abgemeldet, Kalender belegt, anderer Dienst zur selben Zeit), wird wie bisher jemand anderes gesucht; die Übersicht zeigt dann „Andere Besetzung als an den übrigen Terminen dieser Woche“. Eine Woche zählt für die Fairness weiterhin nur einmal.
+- **Personen ohne Nextcloud-Konto:** In „Dienste → Mitglieder“ gibt es „+ Person ohne Nextcloud-Konto“ (Name, E-Mail freiwillig). Sie werden wie alle anderen eingeteilt, stehen im Plan, im Druck und in den Teamkalendern. Benachrichtigungen und Erinnerungen bekommen sie per Mail, wenn eine Adresse hinterlegt ist. Die App selbst können sie nicht öffnen – Abwesenheiten, Abgeben und Tauschen tragen Verantwortliche für sie ein; als Tauschpartner werden sie nicht angeboten. Einmal angelegt, findet die Suche „Person direkt hinzufügen“ sie auch für weitere Dienste. Name und E-Mail lassen sich über „Bearbeiten“ ändern.
+
+## 0.9.40 – 2026-11-09
+- **Druck „Tabelle“ – Seitenumbrüche:** Auf jeder Seite stehen oben eine kleine Titelzeile „Dienstplan · Zeitraum“ (statt der großen Überschrift) und die Spaltenköpfe. Eine Zeile (Datum, Feiertag, Termin, Namen) wird nie mehr getrennt; der Feiertag steht in der Datumszelle. Eine Monatszeile steht nie allein unten auf der Seite. Eine Woche bleibt zusammen, außer das ließe eine große Lücke. Beim Drucken teilt die Seite die Tabelle selbst in Blätter mit eigenem Kopf und gleichen Spaltenbreiten – das klappt auch in Safari, wo sich Tabellenköpfe sonst nicht wiederholen. Ist die Tabelle breiter als das Blatt, wird die Schrift passend verkleinert (vorher wurde rechts abgeschnitten bzw. die ganze Seite verkleinert).
+- Druck: PDFs mit Wochendiensten waren sehr groß und langsam (Schraffur „nicht gebraucht“) – im Druck jetzt eine graue Fläche.
+- Druck „Kalender“: Geht ein Monat über zwei Seiten, steht der Monatsname auch auf der zweiten Seite; die Legende steht nie allein auf einer Seite.
+- Druck „Je Person“: KW-Angaben werden umgebrochen statt abgeschnitten.
+- **Dienste → Mitglieder:** „aktiv“ ausschalten nimmt alle Platz-Häkchen weg (beim Einschalten kommen die vorherigen Plätze zurück). Wird der letzte Platz abgewählt, schaltet sich „aktiv“ aus; ein Platz-Häkchen bei einer nicht aktiven Person schaltet sie wieder ein. Plätze, die über die Gruppe nicht freigegeben sind, sind deutlich ausgegraut und durchgestrichen.
+
+## 0.9.39 – 2026-11-09
+- Druck „Wochen“: Personen nach Diensten gruppiert (Reihenfolge der Dienste, farbige Zwischenzeile mit dem Dienstnamen), darin alphabetisch. Wer in mehreren Wochendiensten ist, steht beim ersten. Bei nur einem Dienst ohne Zwischenzeile.
+
+## 0.9.38 – 2026-11-09
+- Druck „Je Person“: Die Einträge liefen ohne Umbruch in die Nachbarspalte und überlagerten sich. Jetzt: Datum links, rechts Dienst/Platz und darunter der Termin, sauber umgebrochen.
+
+## 0.9.37 – 2026-11-09
+- Druck „Wochen“: zeigt nur noch Dienste mit Einteilung je Woche; einzelne Termine (Dienste je Termin) gehören in „Tabelle“/„Kalender“. Keine Zahlen mehr an den Marken – eine Woche zählt einmal; Σ = Wochen je Person. Ohne Wochendienst ein Hinweis.
+- Druckansicht lässt sich wieder nach unten scrollen (Nextcloud hielt die Seite fest).
+- Mehr Abstand zum Papierrand (A4 12 mm, A3 15 mm, A5 9 mm), bei „Je Person“ zusätzlich etwas mehr.
+
+## 0.9.36 – 2026-11-09
+- **Druck: Dienste auswählen** – oben in der Druckansicht Dienste an-/abwählen (mehrere möglich, wird gemerkt); aus der App wird ein Mehrfach-Filter übernommen. Titel zeigt die gewählten Dienste.
+- **Querformat kommt jetzt im Druckdialog an:** Eine allgemeine Regel „A4 hoch“ im Stil konnte die gewählte Ausrichtung überstimmen – entfernt. (Chrome, Edge, Firefox und Safari ab 18.2 übernehmen Papier und Ausrichtung automatisch.)
+- Druckansicht verbessert: Am Bildschirm wird das ganze Blatt verkleinert gezeigt (wie eine Vorschau, nichts mehr rechts abgeschnitten); Feiertage stehen in Tabelle und Kalender (rot), Ferien im Kalender als türkise Linie, mit Legende.
+
+## 0.9.35 – 2026-11-09
+- „Vorschlag erstellen“ fragt jetzt immer: „Nur Entwürfe neu einteilen“ oder „Alles neu einteilen“ (mit Anzahl) – auch wenn noch nichts freigegeben ist bzw. keine Entwürfe da sind.
+
+## 0.9.34 – 2026-11-09
+- **Neu einteilen auch für Freigegebenes:** Sind im Zeitraum schon freigegebene Termine, fragt „Vorschlag erstellen“: „Alles neu einteilen (Freigegebenes wird wieder Entwurf)“ oder „Nur Entwürfe“. Neu eingeteilt wird mit allen Abwesenheiten, Kalender-Terminen der Personen, anderen Diensten und Regeln. Die neu eingeteilten Termine sind danach Entwurf (aus den Kalendern genommen), bis du sie wieder freigibst – dann werden alle benachrichtigt. Vergangene Termine bleiben unverändert.
+
+## 0.9.33 – 2026-11-09
+- **Gemeinsamer Nextcloud-Kalender „Dienstplan“:** ein Eintrag je Termin statt einer je Dienst. Im Eintrag stehen alle Dienste mit Plätzen und Namen (z. B. „Tontechnik – Mischpult: …, Aufnahme: …“). Einschalten unter „Mehr → Einstellungen → Nextcloud-Kalender“ (Gesamtverantwortliche); dabei lassen sich die Teamkalender der einzelnen Dienste abschalten, damit nichts doppelt erscheint. Geteilt (nur lesen) mit allen Gruppen und Mitgliedern aller Dienste. Der persönliche Kalender jeder Person bleibt.
+
+## 0.9.32 – 2026-11-09
+- Plan-Übersicht: Unter „Dienste je Person“ steht jetzt eine Legende, welche Farbe zu welchem Dienst gehört.
+
+## 0.9.31 – 2026-11-09
+- Druckansicht „Kalender“: Namen liefen über den Rand in die Nachbartage (kein Umbruch) – jetzt bricht jede Zeile zwischen den Namen um. Wochentage ohne Termine im Monat sind schmal, die Tage mit Terminen entsprechend breiter. Wochen ganz ohne Termine sind niedriger. Offene Plätze orange.
+
+## 0.9.30 – 2026-11-09
+- Termin aus der Plan-Übersicht: Esc, ✕, Klick daneben und die Zurück-Taste (Browser/Handy) führen zurück zur Plan-Übersicht statt zu „Planen“. Aus „Person wählen“ geht es genauso zurück zum Termin.
+- Allgemein: Die Zurück-Taste des Browsers/Handys schließt offene Dialoge, statt die Seite zu verlassen.
+
+## 0.9.29 – 2026-11-09
+- Plan-Übersicht: Ein Termin öffnet sich beim Antippen – egal ob auf Titel, Rand oder eine Person, am Rechner wie am Handy, im Kalender- und Listen-Reiter. Die Termin-Ansicht zeigt alle Plätze groß mit „Person wählen ›“, „⇅ Plätze tauschen“, Status (Entwurf/freigegeben), Hinweise und „Termin bearbeiten“; danach geht es zurück zur Übersicht. Ziehen zum Tauschen am Rechner bleibt.
+
+## 0.9.28 – 2026-11-09
+- Enthält alle Änderungen aus 0.9.27 (unten). 0.9.27 wurde mehrmals mit derselben Nummer neu gebaut – deshalb diese neue Nummer, damit das Update sicher eingespielt wird (inkl. Datenbank-Änderungen).
+
+## 0.9.27 – 2026-11-09
+- **Mehrere Nextcloud-Gruppen je Dienst**, bei jeder Gruppe ankreuzbar, welche Plätze ihre Mitglieder übernehmen (z. B. „Tontechnik“ → Mischpult + Aufnahme, „Jugend“ → nur Aufnahme). Wer in mehreren Gruppen ist, darf alle Plätze dieser Gruppen; je Person lässt es sich weiter einschränken. Teamkalender wird mit allen Gruppen geteilt. Die bisherige Gruppe wird übernommen.
+- **Aufrück-Regeln je Dienst** (Dienst → Einstellungen → „Aufrücken“): „Wer auf [Aufnahme] war, ist beim nächsten Mal auf [Mischpult]“. Gilt für alle im Dienst; „nächstes Mal“ = nächster Termin des Dienstes, bei „je Woche“ die nächste Woche. Kann die Person dann nicht, wird normal eingeteilt; im Plan steht „Aufrücken: … wäre jetzt … dran“.
+- **Plätze je Person:** Bei jedem Mitglied ankreuzen, welche Plätze es übernehmen kann (z. B. Neue nur Aufnahme). Vorgabe: alle. Die Planung hält sich daran, bei Handeinteilung erscheint ein Hinweis.
+- **Termine aus Reihen ändern wie in Outlook:** Beim Speichern von Name, Datum/Uhrzeit, Farbe oder Diensten fragt die App „Nur dieser Termin“ / „Dieser und alle folgenden“ / „Alle Termine der Reihe“. Bei „folgende“ wird die Reihe ab hier geteilt; die Reihe selbst wird mit angepasst, damit künftige Termine passen. Eingeteilte bleiben, Konflikte erscheinen als Hinweis.
+- Verschobene Termine: Eingeteilte freigegebener Dienste bekommen „Verschoben: … (vorher …)“ als Nextcloud-Benachrichtigung und Mail.
+- **Fehler behoben:** Ein einzeln verschobener Reihen-Termin entstand beim nächsten Ergänzen der Reihe doppelt. Termine merken sich jetzt ihren ursprünglichen Platz in der Reihe (neue Spalte `series_ts`).
+- **Plätze tauschen:** Knopf „⇅ Plätze tauschen“ im Termin (z. B. Ton ↔ Aufnahme; bei mehr Plätzen Auswahl), am Rechner auch per Ziehen eines Namens auf den anderen Platz.
+- Farbwahl (Dienst, Termin, regelmäßiger Termin): gewählte Farbe deutlich markiert (größer, Ring, Häkchen) und daneben „Gewählt / Eigene Farbe / Automatisch“ mit Vorschau. Eigene Farbe: der Farbwähler des Browsers schloss sich bisher sofort wieder, weil die Knöpfe bei jeder Änderung neu aufgebaut wurden.
+- Ferien im Monat nur noch als schmale farbige Linie unter der Tageszahl (statt breitem Band); Name im Tooltip, in der Tagesliste und in Woche/Tag.
+- Schulferien werden für Vorjahr bis übernächstes Jahr geholt (vorher nur bis Ende des nächsten Jahres) und sofort geladen, sobald ein Admin das Bundesland speichert.
+
+## 0.9.26 – 2026-11-09
+- **Feiertage und Schulferien** je Bundesland im Kalender: Feiertag rot getönt mit Namen im Tag, Ferien als gestreiftes Band über den Ferientagen; auch in Woche/Tag, Tagesliste, Termin-Karten und Legende. Feiertage berechnet die App selbst, Schulferien holt der Server wöchentlich von openholidaysapi.org.
+- Voreinstellung (Bundesland) für alle unter „Mehr → Einstellungen“ (Nextcloud-Admins), dort auch „Ferien jetzt neu laden“. Jede Person wählt unter „Meine → Feiertage & Ferien“ ein anderes Bundesland, „Keins“ oder schaltet Feiertage/Ferien einzeln ab.
+- **Neuer Termin:** Das „+“ in den Tageskästchen ist weg. Stattdessen „+ Neu“ im Kalenderkopf (Rechner) bzw. runder „+“-Knopf unten rechts (Handy) – Auswahl einzelner oder regelmäßiger Termin, vorbelegt mit dem gewählten Tag. Antippen freier Zeit in Woche/Tag bleibt.
+- **Doppelklick in der Monatsansicht** öffnet jetzt überall im Tag die Tagesansicht – auch oben im Kästchen (dort lag vorher das „+“) und auf Wochen-/Ferien-Balken.
+
+## 0.9.25 – 2026-11-06
+Funde aus dem Test als Mitglied (Testkonto):
+- Nextcloud-Seite am Handy/im schmalen Fenster: Die untere Leiste (Kalender, Liste …) stand bei kurzem Inhalt mitten auf der Seite – jetzt immer ganz unten.
+- Eigene Abwesenheit eintragen: Fallen freigegebene eigene Dienste in diese Zeit, zeigt die App sie gleich an – mit „Tauschen …“ zum Abgeben oder Fragen.
+
+## 0.9.24 – 2026-11-06
+Funde aus dem vollständigen Browser-Test (aircloud, NC 35):
+- Monatskalender bei mittlerer Breite (641–760 px, z. B. Tablet/schmales Fenster): Wochen-Balken überdeckten die Termine darunter – Balkenmaße passen jetzt zu den kompakten Tageskästchen.
+- Handy: Monatsname im Kalenderkopf war abgeschnitten („Nov…“) – „Nur meine“ steht jetzt neben Monat/Woche/Tag.
+- Wochen-Balken stehen immer in derselben Reihenfolge (vorher wechselte z. B. Hausmeister/Schlüsseldienst von Woche zu Woche).
+- Wochendienste: Die laufende Woche fehlte, wenn der Zeitraum mitten in der Woche beginnt (Wochen-Eintrag Mo–So wurde nicht angelegt und nicht eingeteilt). Jetzt angelegt, eingeteilt, freigegeben und angezeigt.
+- Plan-Übersicht: Wochen-Einträge zeigen ihr Datum (am Handy fehlte es); ohne Termine „Keine Termine im Zeitraum“ statt „Alles freigegeben“.
+- Neuer Einzeltermin mit Uhrzeit: Wochendienste werden nicht mehr vorgewählt.
+- Anfragen: Nachricht wird auch bei „Von mir“ und im Verlauf gezeigt; am Handy wird der Text nicht mehr in eine schmale Spalte gequetscht.
+- Druck „Wochen“: mehrere Dienste in einer Woche überlappten sich – Marken brechen jetzt um.
+- Texte: „Neulinge … nie allein und nie nur mit anderen Neulingen“; Teamkalender-Schalter nennt den echten Namen.
+
+## 0.9.23 – 2026-11-06
+- Plan-Übersicht direkt bearbeiten: Platz antippen → Person wählen (mit Hinweisen, trotzdem erlaubt), danach zurück zur Übersicht; am Rechner Namen auf einen anderen Platz desselben Dienstes ziehen = tauschen.
+- Übersicht umschaltbar: Kalender (Monat; am Handy als Tagesliste), Wochen × Personen, Liste – plus „Dienste je Person“ und Hinweise.
+- Von Hand gesetzte Plätze sind mit 🔒 markiert. Beim erneuten „Vorschlag erstellen“ wird gefragt: behalten und Rest neu verteilen – oder alles neu.
+- Freigeben sicherer: „Freigeben …“ steht nicht mehr an der Stelle von „Einteilen“, Statuszeile „Entwurf – noch nicht freigegeben“, schneller Doppelklick landet nicht im nächsten Dialog.
+- Dienst ohne passende Termine (z. B. neuer Wochendienst): Hinweis in der Übersicht, bei Wochendiensten Knopf „Wochen-Einträge anlegen und einteilen“.
+- „Neuling nie allein“ greift nicht, wenn ein Dienst (noch) gar keine erfahrene Person hat – sonst blieb alles offen.
+- Ziehen & Ablegen funktionierte in der App gar nicht (Stil-Rücksetzung hatte es abgeschaltet).
+
+## 0.9.22 – 2026-11-06
+- „Mehr“: die Reiterleiste (Planen, Termine, Dienste, Einstellungen, App) bleibt beim Scrollen oben stehen; beim Wechsel des Reiters geht es nach oben.
+
+## 0.9.21 – 2026-11-06
+- Kalenderkopf am Handy: Pfeil „▾“ steht direkt hinter dem Titel.
+
+## 0.9.20 – 2026-11-06
+- Installierte App übernimmt das Nextcloud-Design (Farben, hell/dunkel, gewählte Themes) – vorher eigene Farben.
+- Webansicht: Feld „Als App installieren“ wurde unten abgeschnitten (stehende Leiste lag darüber).
+- Woche/Tag: wer was macht, klar lesbar – je Platz eine Zeile mit Name (fett) und Aufgabe (z. B. „Emil Ton“, „Gerd Klavier“), offene Plätze orange; Stundenhöhe passt sich an, kurze Termine werden so hoch, dass alle Namen sichtbar sind. Tag am Rechner: je Dienst eine Zeile „Technik  Ton: Emil  Aufnahme: Clara“.
+- Kalenderkopf wie Teams: „Heute · ‹ › · Titel ▾“ – die Pfeile stehen immer an derselben Stelle.
+- Klick auf den Titel (z. B. „Mai 2027“, „KW 51“, „Mi, 16. Dezember“) öffnet eine Übersicht zum Hinspringen: Monat = Jahr mit 12 Monaten, Woche/Tag = kleiner Kalender mit KW.
+
+## 0.9.19 – 2026-11-06
+- Woche/Tag: Tageskopf und Band mit Wochendiensten bleiben beim Scrollen stehen.
+- Doppelklick bzw. doppelt tippen auf einen Tag in Monat oder Woche öffnet die Tagesansicht.
+- Termine anlegen wie in Teams (für Gesamtverantwortliche): in Woche/Tag freie Zeit antippen (1 Std. ab der halben Stunde) oder mit der Maus einen Zeitraum ziehen → „+ Neuer Termin“ erscheint, Antippen öffnet das Formular mit Datum und Uhrzeit. Im Monat „+“ im Tag (am Rechner beim Darüberfahren, am Handy beim gewählten Tag).
+- „Nur meine“ als schlichter Umschaltknopf statt Ankreuzkästchen.
+
+## 0.9.18 – 2026-11-06
+- Eigene Dienste klar von denen anderer unterscheidbar: eigene kräftig gefüllt in der Dienstfarbe mit weißer Schrift und „DU“-Schild (Monat, Wochenbalken, Woche/Tag-Raster); andere blass getönt mit farbigem Rand. Am Handy im Monat: eigene als dicker, umrandeter Strich, andere dünn und blass; Tage mit eigenem Dienst umrandet. Eigener Entwurf: gestrichelt umrandet bzw. gestreift. Legende angepasst.
+
+## 0.9.17 – 2026-11-06
+- Dienst-Auswahl neu: „Alle Dienste“ markiert alle Dienste; ein Tipp auf einen Dienst wählt ihn ab bzw. wieder an; sind alle an, ist auch „Alle Dienste“ markiert. Gedrückt halten (Rechner: Doppelklick) = nur dieser Dienst, danach weitere per Antippen dazu. Letzten abgewählt → wieder alle. Kurzer Hinweis neben den Knöpfen.
+
+## 0.9.16 – 2026-11-06
+- Dienst-Auswahl und Kalenderkopf (Monat/Woche/Tag, Pfeile, Heute, Wochentage) bleiben beim Hochwischen unter der Kopfzeile stehen; in der Liste ebenso Dienst-Auswahl und Alle/Meine/Offen.
+
+## 0.9.15 – 2026-11-06
+- Kopfzeile: bei mittlerer Fensterbreite (bis 900 px) „App“ statt „Als App installieren“ – vorher lief die Leiste über den Rand.
+
+## 0.9.14 – 2026-11-06
+- Wochen- und Tagesansicht als Zeitraster, angelehnt an MS Teams: links Uhrzeiten (7–21 Uhr, bei Bedarf erweitert), Termine als Blöcke nach Beginn und Dauer mit Titel, Zeit und Namen je Dienst, Wochendienste oben im Band, rote Linie für „jetzt“, heutiger Tag hervorgehoben. Überschneidende Termine nebeneinander (auf dem Handy leicht versetzt übereinander). Antippen eines Termins öffnet die Karte mit Tauschen/Ändern, Antippen des Tageskopfs die Tagesansicht.
+
+## 0.9.13 – 2026-11-06
+- Kalender mit drei Ansichten **Monat / Woche / Tag** (Umschalter neben „Heute“); beim Öffnen immer Monat.
+  - Woche: Wochen-Einträge als Balken oben, darunter Mo–So mit Uhrzeit, Titel und Namen je Dienst; auf schmalen Bildschirmen Tage untereinander. Antippen eines Tages/Termins öffnet die Tagesansicht.
+  - Tag: alle Termine des Tages als Karten (Tauschen, Ändern …).
+  - Pfeile und Wischen blättern je nach Ansicht Monat, Woche oder Tag – der Nachbar ist beim Ziehen sichtbar.
+- Dienst-Filter: Werden alle Dienste einzeln angetippt, bleiben sie einzeln gewählt („Alle Dienste“ springt nicht mehr automatisch an).
+
+## 0.9.12 – 2026-11-06
+- Kalender: Wochen-Einträge (Mo–So) erscheinen als ein durchgehender Balken über die Woche mit Titel und Namen (z. B. „Hausmeisterwoche · Hanna“), nicht mehr an jedem Tag einzeln. Antippen des Balkens wählt den Tag darunter.
+- Dienst-Filter: „Alle Dienste“ wie bisher oder beliebig viele einzelne Dienste per Antippen an-/abwählen (z. B. Klavier und Technik zusammen). Die Wahl wird gemerkt; alte Einstellung wird übernommen.
+- Kalenderhöhe richtet sich immer nach dem sichtbaren Monat.
+
+## 0.9.11 – 2026-11-06
+- Kalender als Monats-Karussell: Vormonat, Monat und Folgemonat liegen nebeneinander. Beim Ziehen schiebt sich der Nachbarmonat sichtbar herein, beim Loslassen gleitet er an seinen Platz (oder federt zurück). Die Höhe passt sich fließend an (5 oder 6 Wochen). Die Pfeile nutzen dieselbe Bewegung. Nachbarmonate werden vorgeladen.
+
+## 0.9.10 – 2026-11-06
+- Wischen im Kalender verbessert (Fund auf dem Pad: langsames Wischen ging nicht): Das Raster folgt dem Finger, geblättert wird ab ~22 % der Breite oder bei schnellem Wisch, kein Zeitlimit mehr; senkrechtes Scrollen bleibt möglich, Browser-Gesten werden beim waagrechten Wischen unterdrückt, kein versehentlicher Tipp auf einen Tag danach.
+
+## 0.9.9 – 2026-11-06
+- Druckansicht: Papiergröße (A5, A4, A3) und Format (automatisch, hoch, quer) wählbar, beides wird gemerkt. Schrift wird für A5 verkleinert und für A3 vergrößert; die Wochen-Ansicht teilt die Wochen passend zur Blattbreite auf (z. B. A5 hoch: 6 Wochen je Tabelle). Σ zählt je Tabelle.
+
+## 0.9.8 – 2026-11-06
+- Neue Druckansicht **„Wochen“**: oben die Kalenderwochen (mit Monat und Datum), links die Namen, in jedem Feld farbige Marken mit Dienst-Kürzel (z. B. Sc = Schlüsseldienst, Pa = Parkplatzdienst). Mehrere Termine in einer Woche als kleine Zahl, Entwürfe gestrichelt, Spalte Σ mit Einsätzen. Querformat, höchstens 18 Wochen je Blatt.
+
+## 0.9.7 – 2026-11-06
+- Druckansicht mit drei Ansichten (Umschalter oben, letzte Wahl wird gemerkt):
+  - **Tabelle:** eine Zeile je Termin, eine Spalte je Dienst/Platz, nur Namen; nach Kalenderwoche gegliedert, Wochendienste oben in der Woche; Querformat automatisch bei mehr als 4 Spalten.
+  - **Kalender:** je Monat eine Seite (quer), Namen in den Tageskästchen, Wochendienste als Band über der Woche.
+  - **Je Person:** ein Block je Person mit ihren Diensten.
+- Fehler behoben: Beim Drucken kam nur die erste Seite heraus (Nextcloud-Seitenrahmen war fest positioniert).
+- Bildschirm zeigt eine Blatt-Vorschau; Entwürfe kursiv, eigene Dienste unterstrichen, offene Plätze orange.
+
+## 0.9.6 – 2026-11-06
+- Wochendienste, zwei Arten:
+  - Dienst „Einteilung je Woche“: eine Besetzung übernimmt alle Termine dieser Woche (Planen, Ändern, Tausch, Abgabe wirken auf die ganze Woche).
+  - Wochen-Eintrag Mo–So ohne Uhrzeit (regelmäßig: Art „Ganze Woche“, einzeln: „Ganze Woche“ beim Termin). Im Kalender an jedem Tag der Woche, im Nextcloud-Kalender ganztägig. Überschneidet sich nicht mit Terminen; zählt nicht für den Mindestabstand.
+- Übersicht nach „Vorschlag erstellen“ (auch über „Übersicht“): alle Termine mit Besetzung, Anzahl je Person, offene Plätze, Hinweise, direkt „Freigeben“ oder „Drucken“.
+- Kalender: Wischen nach links/rechts wechselt den Monat.
+- Druckansicht neu: „Zurück“-Knopf, öffnet im selben Fenster (auch in der App), auf dem Handy als Karten, sauberes A4-Layout.
+- Mindestabstand bei Wochendiensten über alle Termine der Woche geprüft.
+
+## 0.9.5 – 2026-11-05
+- „Mein Dienst“ (Farbe, „Nur meine“) richtet sich nach dem Dienst-Filter: bei Filter „Technik“ zählt ein eigener Klavier-Dienst nicht als markiert.
+
+## 0.9.4 – 2026-11-05
+- Installierte App lädt sich nach einem Update selbst neu (Server meldet Version im Datenpaket). Auf dem Xiaomi Pad lief nach dem Update noch 0.9.1, weil Android die Seite im Speicher hielt.
+
+## 0.9.3 – 2026-11-05
+- Eigener Dienst im Entwurf: Chip-Schrift war dunkel auf dunklem Grund (Kombination „Mein Dienst“ + „Entwurf“).
+
+## 0.9.2 – 2026-11-05
+Funde aus dem Test auf dem echten Xiaomi Pad:
+- Termin-Chips (v. a. Entwürfe) im dunklen Design lesbar (Textfarbe fehlte).
+- „Bitte warten …“-Anzeige bei längeren Aktionen (Freigeben dauerte ~10 s ohne Rückmeldung).
+- Reiter unter „Mehr“ brechen im schmalen Fenster um statt abgeschnitten zu werden.
+- „Meine“: Karten zeigen alle Dienste des Termins, unabhängig vom Dienst-Filter.
+- Planen merkt sich gewählte Dienste und Zeitraum.
+- Statistik: „zuletzt“ nur vergangene Dienste, zusätzlich „nächster“.
+
+## 0.9.1 – 2026-11-05
+- Mitglieder aus der Nextcloud-Gruppe gelten zunächst als erfahren; Neulinge werden ausdrücklich markiert (vorher wurde bei „Neuling nie allein“ ohne Markierung niemand eingeteilt).
+
+## 0.9.0 – 2026-11-05
+Neue App „Dienstplan“ (Nachfolger von „Dienstplan Tontechnik“, neue App-ID `dienstplan`, Start ohne Datenübernahme).
+- Beliebige Dienste/Teams mit eigenen Plätzen (1–8), Farbe, Mitgliedern (Nextcloud-Gruppe und/oder direkt), Verantwortlichen und Regeln (Neuling nie allein, feste Paare, Mindestabstand).
+- Ein Termin kann einen oder mehrere Dienste brauchen; Freigabe je Dienst.
+- Gesamtverantwortliche legen Dienste und Termine an, Dienstverantwortliche planen nur ihren Dienst.
+- Faire Einteilung je Dienst, niemand in zwei Diensten gleichzeitig, Mindestabstand dienstübergreifend.
+- Tausch/Abgabe, Kalender (ein persönlicher „Dienstplan“ + Teamkalender je Dienst), Erinnerungen, Druck/PDF (alle Dienste oder einer), PWA mit Offline-Daten.
+- Dienst-Filter im Kalender und in der Liste, neues Symbol (Kalender mit Haken).

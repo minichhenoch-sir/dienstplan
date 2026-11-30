@@ -1,0 +1,530 @@
+<?php
+declare(strict_types=1);
+
+namespace OCA\Dienstplan\Service;
+
+/**
+ * Faire Einteilung für EINEN Dienst: Termine der Reihe nach, für jeden Termin
+ * wird die beste zulässige Besetzung aller Plätze des Dienstes gewählt.
+ *
+ * Feste Regeln: verfügbar, nicht zur selben Zeit in einem anderen Dienst,
+ * „Neuling nie allein“ (je Dienst schaltbar), feste Paare (A nur zusammen mit B).
+ * Bewertung: wenige Dienste bisher (je Dienst), Mindestabstand (über alle Dienste),
+ * großer Abstand zum letzten Dienst, ausgeglichene Platzverteilung, wechselnde Partner.
+ * Rhythmus (je Dienst wählbar): „alle N Wochen“ als Ziel (Bewertung) oder fest (Regel), oder fester Turnus
+ * (feste Reihenfolge der Personen, die immer wieder durchläuft). Vorrang der Plätze: wichtigere Plätze
+ * bekommen bei gleicher Gesamtbewertung die besser passende Person.
+ */
+class Planner {
+    /** @var array<string,int> */
+    private array $count = [];
+    /** @var array<string,array<int,int>> */
+    private array $posCount = [];
+    /** @var array<string,int[]> Dienstbeginne in diesem Dienst */
+    private array $starts = [];
+    /** @var array<string,int> */
+    private array $pairCount = [];
+    /** @var array<string,string[]> A => erlaubte Partner */
+    private array $required = [];
+    private int $n;
+    /** @var array<string,array{start:int,slots:array<int,string>}> bisherige Besetzungen (Termin bzw. Woche) – für Aufrück-Regeln */
+    private array $occ = [];
+    /** @var array<string,bool> Wochendienst: „uid|Woche“ schon gezählt (eine Woche zählt nur einmal) */
+    private array $seenWeek = [];
+
+    /**
+     * @param array $service Dienst (positions, newbieRule, minGapDays)
+     * @param array<string,array{experienced:bool}> $people aktive Mitglieder
+     */
+    public function __construct(
+        private array $service,
+        private array $people,
+        array $pairs,
+        private Availability $availability,
+        private PlanContext $ctx,
+        private ?\DateTimeZone $tz = null,
+    ) {
+        $this->n = max(1, count($service['positions']));
+        // „Neuling nie allein“ ist unerfüllbar, wenn es (noch) gar keine erfahrene Person gibt → dann nicht anwenden
+        if (!array_filter($people, fn ($p) => $p['experienced'] ?? false)) {
+            $this->service['newbieRule'] = false;
+        }
+        foreach ($pairs as $p) {
+            $this->required[$p['a']][] = $p['b'];
+        }
+        foreach (array_keys($people) as $uid) {
+            $this->count[$uid] = 0;
+            $this->posCount[$uid] = [];
+        }
+        // Vorrang je Platz → Gewicht der Bewertung (Umordnungs-Ungleichung: bestes Ergebnis auf das größte Gewicht)
+        for ($p = 1; $p <= $this->n; $p++) {
+            $this->posWeight[$p] = [1 => 1.5, 2 => 1.0, 3 => 0.7][$service['posPrio'][$p - 1] ?? 2] ?? 1.0;
+        }
+        $this->hasPrio = count(array_unique($this->posWeight)) > 1;
+        $this->rhythm = in_array($service['rhythm'] ?? '', ['target', 'strict', 'turnus'], true) ? $service['rhythm'] : '';
+        if ($this->rhythm === 'turnus') {
+            // Reihenfolge: festgelegte Stellen, danach die übrigen (Reihenfolge der Mitgliederliste)
+            $list = array_keys($people);
+            $k = 0;
+            $keyed = array_map(function ($u) use ($people, &$k) { return [$people[$u]['turnus'] ?? PHP_INT_MAX, $k++, $u]; }, $list);
+            sort($keyed);
+            $this->turnOrder = array_flip(array_column($keyed, 2));
+        }
+    }
+
+    /** @var array<int,float> Platz => Gewicht aus dem Vorrang */
+    private array $posWeight = [];
+    private bool $hasPrio = false;
+    /** '' | target | strict | turnus */
+    private string $rhythm = '';
+    /** @var array<string,int> uid => Stelle im Turnus */
+    private array $turnOrder = [];
+
+    /** Wochennummer (fortlaufend, Montag als Wochenbeginn) in der Zeitzone der App */
+    private function weekNo(int $ts): int {
+        $tz = $this->tz ?? new \DateTimeZone('Europe/Berlin');
+        $d = (new \DateTimeImmutable('@' . $ts))->setTimezone($tz)->modify('monday this week')->setTime(12, 0);
+        return intdiv((int)(new \DateTimeImmutable('2000-01-03 12:00', $tz))->diff($d)->format('%r%a'), 7);
+    }
+
+    private function weekNoOf(string $iso): int {
+        return $this->weekNo((new \DateTimeImmutable($iso . ' 12:00', $this->tz ?? new \DateTimeZone('Europe/Berlin')))->getTimestamp());
+    }
+
+    /** „alle N Wochen“ für die Person (eigene Angabe, sonst Vorgabe des Dienstes; 0 = kein Rhythmus) */
+    private function rhythmWeeks(string $uid): int {
+        if ($this->rhythm !== 'target' && $this->rhythm !== 'strict') {
+            return 0;
+        }
+        return (int)($this->people[$uid]['rhythmWeeks'] ?? 0) ?: (int)($this->service['rhythmWeeks'] ?? 0);
+    }
+
+    /**
+     * Abweichung vom Rhythmus in Wochen: 0 = passt genau, < 0 = zu früh (mit Startdatum: neben der festen Woche),
+     * > 0 = überfällig. Mit Startdatum: feste Wochen (Start, Start + N, …); sonst N Wochen nach dem letzten Dienst.
+     * null = kein Rhythmus.
+     */
+    private function rhythmOffset(string $uid, int $start): ?int {
+        $n = $this->rhythmWeeks($uid);
+        if ($n <= 0) {
+            return null;
+        }
+        $w = $this->weekNo($start);
+        $from = $this->people[$uid]['rhythmStart'] ?? null;
+        if ($from) {
+            $w0 = $this->weekNoOf($from);
+            if ($w < $w0) {
+                return $w - $w0;
+            }
+            $off = ($w - $w0) % $n;
+            return -min($off, $n - $off); // Abstand zur nächstgelegenen festen Woche (0 = genau dran)
+        }
+        $before = array_filter($this->starts[$uid] ?? [], fn ($t) => $t < $start);
+        if (!$before) {
+            return 0;
+        }
+        return $w - ($this->weekNo(max($before)) + $n);
+    }
+
+    /** Fester Rhythmus: darf die Person an diesem Termin? (Ziel-Rhythmus: immer) */
+    public function rhythmAllows(string $uid, int $start): bool {
+        if ($this->rhythm !== 'strict') {
+            return true;
+        }
+        $o = $this->rhythmOffset($uid, $start);
+        if ($o === null) {
+            return true;
+        }
+        return ($this->people[$uid]['rhythmStart'] ?? null) ? $o === 0 : $o >= 0;
+    }
+
+    /** Wer ist im Turnus als Nächstes dran? Stelle nach der zuletzt eingeteilten Person (bei mehreren Plätzen: nach der letzten der Gruppe). */
+    private function turnCursor(int $start): int {
+        $m = count($this->turnOrder);
+        $last = null;
+        foreach ($this->starts as $u => $ts) {
+            if (!isset($this->turnOrder[$u])) {
+                continue;
+            }
+            foreach ($ts as $t) {
+                if ($t < $start && ($last === null || $t > $last)) {
+                    $last = $t;
+                }
+            }
+        }
+        if ($last === null || !$m) {
+            return 0;
+        }
+        $set = [];
+        foreach ($this->starts as $u => $ts) {
+            if (isset($this->turnOrder[$u]) && in_array($last, $ts, true)) {
+                $set[$this->turnOrder[$u]] = true;
+            }
+        }
+        foreach (array_keys($set) as $i) {
+            if (!isset($set[($i + 1) % $m])) {
+                return ($i + 1) % $m;
+            }
+        }
+        return 0;
+    }
+
+    /** Darf die Person auf diesen Platz? (keine Angabe = alle Plätze) */
+    public function allowedAt(string $uid, int $pos): bool {
+        $list = array_values(array_filter($this->people[$uid]['allowed'] ?? ($this->people[$uid]['positions'] ?? []), fn ($p) => $p >= 1 && $p <= $this->n));
+        return !$list || in_array($pos, $list, true);
+    }
+
+    /** Kalenderwoche (ISO) in der Zeitzone der App – ein Wochen-Eintrag beginnt Montag 0 Uhr Ortszeit */
+    private function weekOf(int $ts): string {
+        return (new \DateTimeImmutable('@' . $ts))->setTimezone($this->tz ?? new \DateTimeZone('Europe/Berlin'))->format('o-W');
+    }
+
+    private function occKey(int $eventId, int $start): string {
+        return ($this->service['period'] ?? 'event') === 'week' ? 'w' . $this->weekOf($start) : 'e' . $eventId;
+    }
+
+    private function remember(string $key, int $start, int $pos, string $uid): void {
+        $this->occ[$key] ??= ['start' => $start, 'slots' => []];
+        $this->occ[$key]['start'] = min($this->occ[$key]['start'], $start);
+        $this->occ[$key]['slots'][$pos] = $uid;
+    }
+
+    /** Besetzung des letzten Termins (bzw. der letzten Woche) dieses Dienstes vor $start */
+    private function previous(int $start, string $ownKey): ?array {
+        $best = null;
+        foreach ($this->occ as $k => $o) {
+            if ($k !== $ownKey && $o['start'] < $start && (!$best || $o['start'] > $best['start'])) {
+                $best = $o;
+            }
+        }
+        return $best;
+    }
+
+    /** Frühere Dienste dieses Dienstes einrechnen (Zeilen mit uid, position, start_ts, event_id). */
+    public function addHistory(array $rows): void {
+        $byEvent = [];
+        foreach ($rows as $r) {
+            if (($this->service['period'] ?? 'event') === 'week') {
+                // Wochendienst: zählt einmal je Woche, nicht je Termin
+                $k = $r['uid'] . '|' . $this->weekOf((int)$r['start_ts']);
+                if (isset($this->seenWeek[$k])) {
+                    continue;
+                }
+                $this->seenWeek[$k] = true;
+            }
+            $this->record((string)$r['uid'], (int)$r['position'], (int)$r['start_ts']);
+            $byEvent[(int)$r['event_id']][] = (string)$r['uid'];
+        }
+        // für Aufrück-Regeln: auch Wochendienst-Zeilen jedes Termins merken
+        foreach ($rows as $r) {
+            $this->remember($this->occKey((int)$r['event_id'], (int)$r['start_ts']), (int)$r['start_ts'], (int)$r['position'], (string)$r['uid']);
+        }
+        foreach ($byEvent as $uids) {
+            $this->countPairs($uids);
+        }
+    }
+
+    private function countPairs(array $uids): void {
+        $uids = array_values($uids);
+        for ($i = 0; $i < count($uids); $i++) {
+            for ($j = $i + 1; $j < count($uids); $j++) {
+                $k = $this->pairKey($uids[$i], $uids[$j]);
+                $this->pairCount[$k] = ($this->pairCount[$k] ?? 0) + 1;
+            }
+        }
+    }
+
+    private function record(string $uid, int $pos, int $start): void {
+        if (!isset($this->count[$uid])) {
+            return;
+        }
+        $this->count[$uid]++;
+        $this->posCount[$uid][$pos] = ($this->posCount[$uid][$pos] ?? 0) + 1;
+        $this->starts[$uid][] = $start;
+    }
+
+    private function pairKey(string $a, string $b): string {
+        return $a < $b ? "$a|$b" : "$b|$a";
+    }
+
+    /**
+     * Einen Termin einteilen und das Ergebnis vormerken (auch im gemeinsamen Stand).
+     * @return array{assign: array<int,string>, warnings: string[]}
+     */
+    /** Beginne aller Termine der gerade geplanten Woche (Wochendienst) */
+    private array $groupStarts = [];
+    /** Wochen-Eintrag (Mo–So): kein Mindestabstand zu Terminen */
+    private bool $weekEntry = false;
+
+    /** @param array<int,string> $fixed Platz => uid, fest vorgegeben (von Hand gesetzt) */
+    public function planEvent(array $ev, array $group = [], array $fixed = []): array {
+        // Wochendienst: dieselbe Besetzung für alle Termine der Woche – wer eingeteilt wird, muss bei allen können
+        $group = $group ?: [$ev];
+        $this->groupStarts = array_column($group, 'start');
+        $this->weekEntry = !empty($ev['allweek']);
+        // Aufrück-Regeln: wer beim letzten Mal auf Platz „von“ war, kommt jetzt auf Platz „nach“
+        $warnings = [];
+        $forced = [];
+        $gStart = min($this->groupStarts);
+        $key = $this->occKey((int)$ev['id'], $gStart);
+        $prev = ($this->service['rules'] ?? []) ? $this->previous($gStart, $key) : null;
+        foreach ($prev ? $this->service['rules'] : [] as $rule) {
+            $u = $prev['slots'][$rule['from']] ?? null;
+            if ($u === null || isset($fixed[$rule['to']]) || in_array($u, $fixed, true) || in_array($u, $forced, true)) {
+                continue;
+            }
+            $why = null;
+            if (!isset($this->people[$u])) {
+                $why = 'nicht (mehr) aktiv im Dienst';
+            } elseif (!$this->allowedAt($u, $rule['to'])) {
+                $why = 'darf diesen Platz nicht übernehmen';
+            } else {
+                foreach ($group as $g) {
+                    if (!$this->canWork($u, $g)) {
+                        $why = $this->availability->blockingFor($u, $g) ? 'kann an diesem Termin nicht' : 'hat zur selben Zeit einen anderen Dienst';
+                        break;
+                    }
+                }
+            }
+            if ($why) {
+                $warnings[] = 'Aufrücken nicht möglich: ' . $u . ' ' . $why . '.';
+                continue;
+            }
+            $forced[$rule['to']] = $u;
+        }
+        $fixed = $fixed + $forced;
+        $mkAvail = function () use ($group, &$fixed): array {
+            return array_values(array_filter(array_keys($this->people), function ($u) use ($group, &$fixed) {
+            if (in_array($u, $fixed, true)) {
+                return false;
+            }
+            if (!$this->rhythmAllows($u, min(array_column($group, 'start')))) {
+                return false; // fester Rhythmus: lieber offen lassen
+            }
+            foreach ($group as $g) {
+                if (!$this->canWork($u, $g)) {
+                    return false;
+                }
+            }
+            return true;
+            }));
+        };
+        $avail = $mkAvail();
+        $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
+        // Vorauswahl: bei vielen Plätzen nur die aussichtsreichsten Personen durchprobieren
+        if ($this->n > 2 && count($avail) > 12) {
+            usort($avail, fn ($a, $b) => $this->score($a, 1, $ev['start']) <=> $this->score($b, 1, $ev['start']));
+            $avail = array_slice($avail, 0, 12);
+        }
+        $best = [];
+        $bestKey = [0, 0.0];
+        $cur = [];
+        $search = function (int $pos, float $score) use (&$search, &$best, &$bestKey, &$cur, &$avail, $ev, &$fixed): void {
+            if ($pos > $this->n) {
+                $filled = count($cur);
+                if ($filled === 0 || $this->ruleViolations($cur)) {
+                    return;
+                }
+                $s = $score;
+                $u = array_values($cur);
+                for ($i = 0; $i < count($u); $i++) {
+                    for ($j = $i + 1; $j < count($u); $j++) {
+                        $s += 3 * ($this->pairCount[$this->pairKey($u[$i], $u[$j])] ?? 0);
+                    }
+                }
+                if ($filled > $bestKey[0] || ($filled === $bestKey[0] && $s < $bestKey[1])) {
+                    $bestKey = [$filled, $s];
+                    $best = $cur;
+                }
+                return;
+            }
+            if (isset($fixed[$pos])) {
+                $cur[$pos] = $fixed[$pos];
+                $search($pos + 1, $score);
+                unset($cur[$pos]);
+                return;
+            }
+            foreach ($avail as $u) {
+                if (in_array($u, $cur, true) || !$this->allowedAt($u, $pos)) {
+                    continue;
+                }
+                $cur[$pos] = $u;
+                // Vorrang: Bewertung um eine große Konstante verschoben und gewichtet → bei voller Besetzung bekommt
+                // der wichtigere Platz die besser passende Person, fehlen Leute, wird er zuerst besetzt
+                $w = $this->posWeight[$pos] ?? 1.0;
+                // (der Turnus-Abstand wird nicht gewichtet – sonst bekäme die erste Person im Turnus immer denselben Platz)
+                $b = $this->baseScore($u, $pos, $ev['start']);
+                $search($pos + 1, $score + $this->turnTerm($u) + ($w === 1.0 && !$this->hasPrio ? $b : $w * ($b - 1e6) + 1e6));
+                unset($cur[$pos]);
+            }
+            // Platz leer lassen (nur als Notlösung – volle Besetzungen gewinnen immer)
+            $search($pos + 1, $score);
+        };
+        $search(1, 0.0);
+        if ($forced && !$best) {
+            // Aufrücken passt nicht zu den festen Regeln (z. B. Paar, Neuling) → ohne Aufrücken planen
+            foreach (array_keys($forced) as $p) {
+                unset($fixed[$p]);
+            }
+            $warnings[] = 'Aufrücken nicht möglich: verletzt eine feste Regel.';
+            $forced = [];
+            $avail = $mkAvail();
+            $best = [];
+            $bestKey = [0, 0.0];
+            $search(1, 0.0);
+        }
+        if (count($best) < $this->n) {
+            $warnings[] = 'Keine vollständige Besetzung möglich, die alle Regeln erfüllt.';
+        }
+        ksort($best);
+        foreach ($best as $pos => $uid) {
+            $wk = $uid . '|' . $this->weekOf($gStart);
+            if (($this->service['period'] ?? 'event') !== 'week' || !isset($this->seenWeek[$wk])) {
+                $this->record($uid, $pos, $ev['start']); // Wochendienst: schon gezählte Woche nicht doppelt zählen
+            }
+            $this->seenWeek[$wk] = true;
+            $this->remember($key, $gStart, $pos, $uid);
+            foreach ($group as $g) {
+                $this->ctx->record($uid, $g['start'], !empty($g['allweek']));
+            }
+        }
+        $this->groupStarts = [];
+        $this->weekEntry = false;
+        $this->countPairs(array_values($best));
+        foreach ($group as $g) {
+            $this->ctx->addBusy($g['start'], $g['end'], array_values($best), !empty($g['allweek']));
+        }
+        return ['assign' => $best, 'warnings' => $warnings];
+    }
+
+    public function canWork(string $uid, array $ev): bool {
+        if (!isset($this->people[$uid])) {
+            return false;
+        }
+        if ($this->availability->blockingFor($uid, $ev)) {
+            return false;
+        }
+        return !$this->ctx->overlaps($uid, $ev['start'], $ev['end'], !empty($ev['allweek']));
+    }
+
+    /**
+     * Verstöße gegen die festen Regeln für eine (Teil-)Besetzung.
+     * @param array<int,?string> $set Platz => uid
+     * @return string[]
+     */
+    public function ruleViolations(array $set, ?callable $name = null): array {
+        $name ??= fn ($u) => $u;
+        $set = array_values(array_filter($set, fn ($u) => $u !== null && $u !== ''));
+        if (!$set) {
+            return [];
+        }
+        if (count($set) !== count(array_unique($set))) {
+            return ['Dieselbe Person ist auf mehreren Plätzen.'];
+        }
+        $v = [];
+        if ($this->service['newbieRule'] && !array_filter($set, fn ($u) => $this->people[$u]['experienced'] ?? false)) {
+            $v[] = count($set) === 1 ? 'Neuling allein eingeteilt (Neuling nie allein).' : 'Keine erfahrene Person dabei (Neuling nie allein).';
+        }
+        foreach ($set as $u) {
+            if (!empty($this->required[$u]) && !array_intersect($this->required[$u], $set)) {
+                $v[] = $name($u) . ' darf nur zusammen mit ' . implode(' oder ', array_map($name, $this->required[$u])) . ' eingeteilt werden.';
+            }
+        }
+        return $v;
+    }
+
+    /** Turnus: Stelle der als Nächstes dran ist (wird je Termin neu bestimmt) */
+    private int $cursor = 0;
+
+    private function score(string $uid, int $pos, int $start): float {
+        return $this->turnTerm($uid) + $this->baseScore($uid, $pos, $start);
+    }
+
+    /** Fester Turnus: Abstand zur Stelle, die dran ist (bestimmt die Wahl; Anzahl/Abstand zählen dann nicht) */
+    private function turnTerm(string $uid): float {
+        if ($this->rhythm !== 'turnus' || !isset($this->turnOrder[$uid])) {
+            return 0.0;
+        }
+        $m = count($this->turnOrder);
+        return 1000.0 * (($this->turnOrder[$uid] - $this->cursor + $m) % $m);
+    }
+
+    private function baseScore(string $uid, int $pos, int $start): float {
+        $c = $this->count[$uid] ?? 0;
+        $s = $this->rhythm === 'turnus' ? 0.0 : 10.0 * $c * $c; // gleichmäßige Anzahl (quadratisch: stark ausgleichend)
+        $o = $this->rhythmOffset($uid, $start);
+        if ($o !== null) {
+            // „alle N Wochen“: zu früh deutlich schlechter, genau passend bzw. überfällig bevorzugt
+            $s += $o < 0 ? 60.0 * -$o : -30.0 - 5.0 * min($o, 10);
+        }
+        $close = false;
+        foreach ($this->weekEntry ? [] : ($this->groupStarts ?: [$start]) as $gs) {
+            $close = $close || $this->ctx->tooClose($uid, $gs, $this->service['minGapDays']);
+        }
+        if ($close) {
+            $s += 200;                          // zu kurz hintereinander (auch dienstübergreifend)
+        }
+        $before = array_filter($this->starts[$uid] ?? [], fn ($t) => $t < $start);
+        if ($this->rhythm === 'turnus') {
+            // Reihenfolge entscheidet
+        } elseif ($before) {
+            $s -= 0.5 * min(($start - max($before)) / 86400, 60); // lieber wer länger nicht dran war
+        } else {
+            $s -= 40;                           // in diesem Dienst noch nie dran
+        }
+        if ($this->n > 1) {
+            $others = 0;
+            for ($p = 1; $p <= $this->n; $p++) {
+                if ($p !== $pos) {
+                    $others += $this->posCount[$uid][$p] ?? 0;
+                }
+            }
+            $s += 4 * (($this->posCount[$uid][$pos] ?? 0) - $others / ($this->n - 1));
+        }
+        $s += (crc32($uid . $start . $pos) % 100) / 1000; // stabile Zufallsentscheidung bei Gleichstand
+        return $s;
+    }
+
+    /**
+     * Kandidaten für einen Platz, sortiert nach Eignung.
+     * @param array<int,string> $current aktuelle Besetzung des Termins (Platz => uid)
+     */
+    public function candidates(array $ev, int $pos, array $current, callable $name, array $group = []): array {
+        $out = [];
+        $group = $group ?: [$ev];
+        $gStart = min(array_column($group, 'start'));
+        $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
+        foreach (array_keys($this->people) as $u) {
+            if (in_array($u, $current, true) && ($current[$pos] ?? null) !== $u) {
+                continue;
+            }
+            $ok = true;
+            $why = null;
+            foreach ($group as $g) {
+                if (!$this->canWork($u, $g)) {
+                    $ok = false;
+                    $b = $this->availability->blockingFor($u, $g);
+                    $why = $b ? (!empty($b['calendar']) ? 'Kalender belegt' : 'abgemeldet') : 'anderer Dienst zur selben Zeit';
+                    if (count($group) > 1) {
+                        $why .= ' (' . date('d.m.', $g['start']) . ')';
+                    }
+                    break;
+                }
+            }
+            $set = $current;
+            $set[$pos] = $u;
+            $viol = $this->ruleViolations($set, $name);
+            if (!$this->allowedAt($u, $pos)) {
+                $viol[] = $name($u) . ' ist für diesen Platz nicht vorgesehen.';
+            }
+            if (!$this->rhythmAllows($u, $gStart)) {
+                $viol[] = $name($u) . ' ist laut festem Rhythmus (alle ' . $this->rhythmWeeks($u) . ' Wochen) jetzt nicht dran.';
+            }
+            $out[] = ['uid' => $u, 'available' => $ok, 'reason' => $why, 'violations' => $viol, 'count' => $this->count[$u],
+                'score' => ($ok ? 0 : 10000) + ($viol ? 5000 : 0) + $this->score($u, $pos, $ev['start'])];
+        }
+        usort($out, fn ($a, $b) => $a['score'] <=> $b['score']);
+        return $out;
+    }
+}

@@ -1,0 +1,1100 @@
+<?php
+declare(strict_types=1);
+
+namespace OCA\Dienstplan\Controller;
+
+use OCA\Dienstplan\AppInfo\Application;
+use OCA\Dienstplan\Db\Store;
+use OCA\Dienstplan\Service\CalendarService;
+use OCA\Dienstplan\Service\HolidayService;
+use OCA\Dienstplan\Service\NotifyService;
+use OCA\Dienstplan\Service\PlanService;
+use OCA\Dienstplan\Service\Settings;
+use OCA\Dienstplan\Service\SwapService;
+use OCA\Dienstplan\Service\TeamService;
+use OCP\App\IAppManager;
+use OCP\AppFramework\Controller;
+use OCP\AppFramework\Http;
+use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\JSONResponse;
+use OCP\IRequest;
+use OCP\IUserSession;
+use Psr\Log\LoggerInterface;
+
+class ApiController extends Controller {
+    private string $uid;
+
+    public function __construct(
+        IRequest $request,
+        IUserSession $session,
+        private Store $store,
+        private Settings $settings,
+        private TeamService $teams,
+        private PlanService $plan,
+        private CalendarService $calendar,
+        private SwapService $swaps,
+        private NotifyService $notify,
+        private LoggerInterface $logger,
+        private IAppManager $appManager,
+        private HolidayService $holidays,
+    ) {
+        parent::__construct(Application::APP_ID, $request);
+        $this->uid = $session->getUser()?->getUID() ?? '';
+    }
+
+    // ------------------------------------------------------------ Hilfen
+
+    private function lead(): bool {
+        return $this->uid !== '' && $this->settings->isLead($this->uid);
+    }
+
+    /** Verantwortlich für irgendeinen Dienst (oder gesamtverantwortlich). */
+    private function anyManager(): bool {
+        return $this->lead() || $this->teams->managedServices($this->uid) !== [];
+    }
+
+    private function canService(int $sid): bool {
+        return $this->uid !== '' && $this->teams->service($sid) !== null && $this->teams->canManage($this->uid, $sid);
+    }
+
+    /** Kalender nach Änderungen abgleichen – Fehler dürfen die Aktion nicht scheitern lassen. */
+    private function sync(): void {
+        try {
+            $this->teams->reset();
+            $this->plan->syncCalendars();
+        } catch (\Throwable $e) {
+            $this->logger->error('Kalenderabgleich fehlgeschlagen: ' . $e->getMessage(), ['app' => Application::APP_ID, 'exception' => $e]);
+        }
+    }
+
+    private function forbidden(string $msg = 'Dafür fehlt die Berechtigung.'): JSONResponse {
+        return new JSONResponse(['error' => $msg], Http::STATUS_FORBIDDEN);
+    }
+
+    private function bad(string $msg): JSONResponse {
+        return new JSONResponse(['error' => $msg], Http::STATUS_BAD_REQUEST);
+    }
+
+    private static function date(?string $d): ?string {
+        return ($d && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && strtotime($d) !== false) ? $d : null;
+    }
+
+    private static function time(?string $t): ?string {
+        return ($t && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t)) ? $t : null;
+    }
+
+    private static function color($c): ?string {
+        return (is_string($c) && preg_match('/^#[0-9a-fA-F]{6}$/', $c)) ? strtolower($c) : null;
+    }
+
+    private static function bool($v): bool {
+        return $v === true || $v === 1 || $v === '1' || $v === 'true';
+    }
+
+    private function body(): array {
+        $p = $this->request->getParams();
+        unset($p['_route']);
+        return $p;
+    }
+
+    /** Gültige Dienst-IDs aus einer Liste. @return int[] */
+    private function serviceIds($list): array {
+        $valid = array_keys($this->teams->services());
+        return array_values(array_unique(array_filter(array_map('intval', is_array($list) ? $list : []), fn ($s) => in_array($s, $valid, true))));
+    }
+
+    private function range(string $from, string $to): ?array {
+        $f = self::date($from);
+        $t = self::date($to);
+        return ($f && $t && $t >= $f) ? [$f, $t] : null;
+    }
+
+    // ------------------------------------------------------------ Zustand
+
+    #[NoAdminRequired]
+    public function state(): JSONResponse {
+        $this->teams->reset();
+        $lead = $this->lead();
+        $services = [];
+        foreach ($this->teams->services() as $sid => $s) {
+            $can = $this->teams->canManage($this->uid, $sid);
+            $members = [];
+            foreach ($this->teams->members($sid) as $m) {
+                $members[] = $can ? $m : ['uid' => $m['uid'], 'name' => $m['name'], 'active' => $m['active']];
+            }
+            $services[] = [
+                'id' => $sid, 'name' => $s['name'], 'color' => $s['color'], 'positions' => $s['positions'],
+                'groups' => $s['groups'],
+                'managers' => array_map(fn ($u) => ['uid' => $u, 'name' => $this->settings->displayName($u)], $s['managers']),
+                'newbieRule' => $s['newbieRule'], 'minGapDays' => $s['minGapDays'], 'rules' => $s['rules'],
+                'sharedCalendar' => $s['sharedOwner'] !== '',
+                'period' => $s['period'],
+                'fixedPositions' => $s['fixedPositions'],
+                'posColors' => $s['posColors'], 'posPrio' => $s['posPrio'], 'priority' => $s['priority'],
+                'rhythm' => $s['rhythm'], 'rhythmWeeks' => $s['rhythmWeeks'],
+                'sharedOwner' => $s['sharedOwner'] === '' ? null : $this->settings->displayName($s['sharedOwner']),
+                'canManage' => $can,
+                'isMember' => $this->teams->isMember($this->uid, $sid),
+                'members' => $members,
+                'pairs' => $can ? $this->store->pairs($sid) : [],
+            ];
+        }
+        $data = [
+            'me' => $this->uid,
+            'meName' => $this->settings->displayName($this->uid),
+            'isAdmin' => $this->settings->isAdmin($this->uid),
+            'isLead' => $lead,
+            'isManager' => $this->anyManager(),
+            'myServices' => $this->teams->servicesOf($this->uid),
+            'services' => $services,
+            'people' => $this->teams->everyone(),
+            'timezone' => $this->settings->timezone()->getName(),
+            'leads' => array_map(fn ($u) => ['uid' => $u, 'name' => $this->settings->displayName($u)], $this->settings->leads()),
+            'sharedAll' => $this->settings->sharedAllOwner() === '' ? null : $this->settings->displayName($this->settings->sharedAllOwner()),
+            'calImport' => $this->settings->calImport(),
+        ];
+        if ($lead) {
+            $data['groups'] = $this->settings->groupList();
+        }
+        return new JSONResponse($data);
+    }
+
+    /**
+     * Alles für die Oberfläche in einem Abruf – wird im Browser für den Offline-Betrieb gespeichert.
+     * Zeitraum: 1 Monat zurück, 6 Monate voraus.
+     */
+    #[NoAdminRequired]
+    public function bundle(): JSONResponse {
+        $tz = $this->settings->timezone();
+        $from = (new \DateTimeImmutable('first day of this month', $tz))->setTime(0, 0)->modify('-1 month');
+        $to = (new \DateTimeImmutable('today', $tz))->modify('+6 months +1 day');
+        if ($this->lead()) {
+            // fehlende Termine regelmäßiger Termine für die nächsten 6 Monate ergänzen (mitwandernd)
+            $this->plan->generateSeries((new \DateTimeImmutable('today', $tz))->format('Y-m-d'), (new \DateTimeImmutable('today', $tz))->modify('+6 months')->format('Y-m-d'));
+        }
+        $state = $this->state()->getData();
+        $events = $this->plan->eventsFor($this->uid, $from->getTimestamp(), $to->getTimestamp());
+        $names = $state['people'];
+        foreach ($events as $e) {
+            foreach ($e['parts'] as $p) {
+                foreach ((array)$p['assign'] as $u) {
+                    $names[$u] ??= $this->settings->displayName($u);
+                }
+            }
+        }
+        $state['people'] = $names;
+        $managed = $this->teams->managedServices($this->uid);
+        $data = [
+            'state' => $state,
+            'range' => ['from' => $from->format('Y-m-d'), 'to' => $to->modify('-1 day')->format('Y-m-d')],
+            'events' => $events,
+            'swaps' => $this->swaps->overview($this->uid),
+            'absences' => $this->absences()->getData()['absences'],
+            'myCalendar' => ['prefs' => $this->calendar->prefs($this->uid), 'calendars' => $this->calendar->calendarsOf($this->uid)],
+            'notify' => $this->notify->prefs($this->uid),
+            'stats' => $managed ? $this->plan->stats($from->modify('-11 months')->getTimestamp(), $to->getTimestamp(), $managed) : (object)[],
+            'series' => $this->store->series(),
+            'holidays' => $this->holidays->forUser($this->uid, (int)date('Y') - 1, (int)date('Y') + 2),
+            'holidayPrefs' => $this->holidays->prefs($this->uid),
+            'saved' => time(),
+            'version' => $this->appManager->getAppVersion(Application::APP_ID),
+        ];
+        return new JSONResponse($data);
+    }
+
+    /** Gesamtverantwortliche festlegen (nur Nextcloud-Admins). */
+    #[NoAdminRequired]
+    public function saveSettings(): JSONResponse {
+        if (!$this->settings->isAdmin($this->uid)) {
+            return $this->forbidden('Nur Nextcloud-Admins legen die Gesamtverantwortlichen fest.');
+        }
+        $b = $this->body();
+        if (isset($b['leads']) && is_array($b['leads'])) {
+            $this->settings->saveLeads($b['leads']);
+        }
+        if (array_key_exists('holidayState', $b)) {
+            $this->holidays->saveDefault((string)$b['holidayState']);
+        }
+        return $this->state();
+    }
+
+    /** Was mit Terminen passiert, die in der Kalender-App angelegt werden (create|draft|publish) – Gesamtverantwortliche. */
+    #[NoAdminRequired]
+    public function saveCalImport(string $mode = 'create'): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        $this->settings->setCalImport($mode);
+        return $this->state();
+    }
+
+    /**
+     * Gemeinsamer Kalender (ein Eintrag je Termin, alle Dienste) ein/aus – Gesamtverantwortliche.
+     * Auf Wunsch werden dabei die Teamkalender der einzelnen Dienste abgeschaltet (sonst steht ein Termin mehrfach im Kalender).
+     */
+    #[NoAdminRequired]
+    public function saveSharedCalendar(bool $on = false, bool $teamOff = false): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        try {
+            if ($on && $this->settings->sharedAllOwner() === '') {
+                $this->settings->setSharedAllOwner($this->uid);
+            } elseif (!$on && $this->settings->sharedAllOwner() !== '') {
+                $this->calendar->removeAllCalendar();
+            }
+            if ($teamOff) {
+                foreach ($this->teams->services() as $svc) {
+                    $this->calendar->removeTeamCalendar($svc);
+                }
+            }
+        } catch (\Throwable $e) {
+            $this->logger->error('Gemeinsamer Kalender: ' . $e->getMessage(), ['app' => Application::APP_ID]);
+        }
+        $this->sync();
+        return $this->state();
+    }
+
+    // ------------------------------------------------------------ Dienste
+
+    #[NoAdminRequired]
+    public function saveService(): JSONResponse {
+        $b = $this->body();
+        $id = isset($b['id']) && (int)$b['id'] > 0 ? (int)$b['id'] : null;
+        $old = $id ? $this->teams->service($id) : null;
+        if ($id && !$old) {
+            return new JSONResponse(['error' => 'Dienst nicht gefunden.'], Http::STATUS_NOT_FOUND);
+        }
+        if ($id ? !$this->canService($id) : !$this->lead()) {
+            return $this->forbidden($id ? 'Nur Verantwortliche dieses Dienstes.' : 'Dienste legen nur Gesamtverantwortliche an.');
+        }
+        $lead = $this->lead();
+        $d = [];
+        if (array_key_exists('name', $b) && $lead) {
+            $d['name'] = mb_substr(trim((string)$b['name']), 0, 100);
+            if ($d['name'] === '') {
+                return $this->bad('Bitte einen Namen angeben.');
+            }
+        } elseif (!$id) {
+            return $this->bad('Bitte einen Namen angeben.');
+        }
+        if (array_key_exists('color', $b)) {
+            $d['color'] = self::color($b['color']);
+        }
+        if (isset($b['positions']) && is_array($b['positions'])) {
+            $pos = array_values(array_filter(array_map(fn ($p) => mb_substr(trim((string)$p), 0, 60), $b['positions']), fn ($p) => $p !== ''));
+            if (!$pos || count($pos) > 8) {
+                return $this->bad('Bitte 1 bis 8 Plätze angeben.');
+            }
+            $d['positions'] = $pos;
+        } elseif (!$id) {
+            $d['positions'] = [$d['name']];
+        }
+        if ($lead && isset($b['groups']) && is_array($b['groups'])) {
+            $n = count($d['positions'] ?? ($old['positions'] ?? [1]));
+            $known = array_column($this->settings->groupList(), 'id');
+            $gs = [];
+            foreach ($b['groups'] as $g) {
+                $gid = (string)($g['gid'] ?? '');
+                if ($gid === '' || !in_array($gid, $known, true) || isset($gs[$gid])) {
+                    continue;
+                }
+                $pos = array_values(array_unique(array_filter(array_map('intval', (array)($g['positions'] ?? [])), fn ($p) => $p >= 1 && $p <= $n)));
+                sort($pos);
+                $gs[$gid] = ['gid' => $gid, 'positions' => (!$pos || count($pos) >= $n) ? [] : $pos];
+            }
+            $d['groups'] = array_values($gs);
+        } elseif ($lead && array_key_exists('group', $b)) {
+            $d['groups'] = (string)$b['group'] !== '' ? [['gid' => (string)$b['group'], 'positions' => []]] : [];
+        }
+        if ($lead && isset($b['managers']) && is_array($b['managers'])) {
+            $d['managers'] = array_values(array_unique(array_filter($b['managers'], fn ($u) => is_string($u) && $this->settings->userExists($u))));
+        }
+        if (array_key_exists('newbieRule', $b)) {
+            $d['newbieRule'] = self::bool($b['newbieRule']);
+        }
+        if (array_key_exists('period', $b)) {
+            $d['period'] = $b['period'] === 'week' ? 'week' : 'event';
+        }
+        if (array_key_exists('fixedPositions', $b)) {
+            $d['fixedPositions'] = self::bool($b['fixedPositions']);
+        }
+        if (array_key_exists('minGapDays', $b)) {
+            $d['minGapDays'] = max(0, min(60, (int)$b['minGapDays']));
+        }
+        $nPos = count($d['positions'] ?? ($old['positions'] ?? [1]));
+        if (isset($b['posColors']) && is_array($b['posColors'])) {
+            $d['posColors'] = array_map(fn ($i) => self::color($b['posColors'][$i] ?? null), range(0, $nPos - 1));
+        }
+        if (isset($b['posPrio']) && is_array($b['posPrio'])) {
+            $d['posPrio'] = array_map(fn ($i) => in_array((int)($b['posPrio'][$i] ?? 2), [1, 2, 3], true) ? (int)$b['posPrio'][$i] : 2, range(0, $nPos - 1));
+        }
+        if ($lead && array_key_exists('priority', $b)) {
+            // Vorrang zwischen Diensten betrifft alle Dienste → nur Gesamtverantwortliche
+            $d['priority'] = in_array((int)$b['priority'], [1, 2, 3], true) ? (int)$b['priority'] : 2;
+        }
+        if (array_key_exists('rhythm', $b)) {
+            $d['rhythm'] = in_array($b['rhythm'], ['target', 'strict', 'turnus'], true) ? $b['rhythm'] : '';
+        }
+        if (array_key_exists('rhythmWeeks', $b)) {
+            $d['rhythmWeeks'] = max(0, min(52, (int)$b['rhythmWeeks']));
+        }
+        if (isset($b['rules']) && is_array($b['rules'])) {
+            $n = count($d['positions'] ?? ($old['positions'] ?? []));
+            $rules = [];
+            foreach ($b['rules'] as $r) {
+                $f = (int)($r['from'] ?? 0);
+                $t = (int)($r['to'] ?? 0);
+                if ($f >= 1 && $t >= 1 && $f <= $n && $t <= $n && $f !== $t && !in_array(['from' => $f, 'to' => $t], $rules, true)) {
+                    $rules[] = ['from' => $f, 'to' => $t];
+                }
+            }
+            $d['rules'] = $rules;
+        }
+        if (!$id) {
+            $d['sort'] = count($this->teams->services());
+        }
+        $id = $this->store->saveService($id, $d);
+        if ($old && isset($d['positions']) && count($d['positions']) < count($old['positions'])) {
+            $this->store->trimPositions($id, count($d['positions']));
+        }
+        $this->teams->reset();
+        if (array_key_exists('sharedCalendar', $b)) {
+            $svc = $this->teams->service($id);
+            $on = self::bool($b['sharedCalendar']);
+            if ($on && $svc['sharedOwner'] === '') {
+                $this->store->saveService($id, ['sharedOwner' => $this->uid, 'sharedWith' => []]);
+            } elseif (!$on && $svc['sharedOwner'] !== '') {
+                try {
+                    $this->calendar->removeTeamCalendar($svc);
+                } catch (\Throwable $e) {
+                    $this->logger->error('Teamkalender nicht entfernt: ' . $e->getMessage(), ['app' => Application::APP_ID]);
+                }
+            }
+        }
+        $this->sync();
+        return new JSONResponse(['id' => $id]);
+    }
+
+    #[NoAdminRequired]
+    public function deleteService(int $id): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Dienste löschen nur Gesamtverantwortliche.');
+        }
+        $svc = $this->teams->service($id);
+        if (!$svc) {
+            return new JSONResponse(['error' => 'Dienst nicht gefunden.'], Http::STATUS_NOT_FOUND);
+        }
+        try {
+            $this->calendar->removeTeamCalendar($svc);
+        } catch (\Throwable $e) {
+            $this->logger->error('Teamkalender nicht entfernt: ' . $e->getMessage(), ['app' => Application::APP_ID]);
+        }
+        $this->store->deleteService($id);
+        $this->sync();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Person in einem Dienst speichern (Flags) bzw. direkt hinzufügen. */
+    #[NoAdminRequired]
+    public function saveMember(int $serviceId, string $uid, bool $experienced = false, bool $active = true, ?array $positions = null): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        if (!$this->settings->personExists($uid)) {
+            return $this->bad('Unbekanntes Konto.');
+        }
+        $m = $this->teams->members($serviceId)[$uid] ?? null;
+        // direkt hinzugefügt, wenn nicht (mehr) über die Gruppe Mitglied
+        $manual = $m === null ? true : ($m['manual'] || !$m['inGroup']);
+        // erlaubte Plätze: ohne Angabe bleibt es, wie es war; alle angehakt = keine Einschränkung
+        $n = count($this->teams->service($serviceId)['positions']);
+        $pos = $positions === null ? ($m['positions'] ?? []) : array_values(array_unique(array_filter(array_map('intval', $positions), fn ($p) => $p >= 1 && $p <= $n)));
+        sort($pos);
+        if (count($pos) >= $n) {
+            $pos = [];
+        }
+        $this->store->saveMember($serviceId, $uid, $experienced, $active, $manual, $pos);
+        $this->teams->reset();
+        if ($m === null) {
+            $this->sync();
+        }
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Rhythmus einer Person: eigene Wochenzahl (leer = Vorgabe des Dienstes) und Startdatum (leer = ab letztem Dienst). */
+    #[NoAdminRequired]
+    public function saveMemberRhythm(int $serviceId, string $uid, ?int $rhythmWeeks = null, string $rhythmStart = ''): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        if (!isset($this->teams->members($serviceId)[$uid])) {
+            return $this->bad('Die Person ist nicht in diesem Dienst.');
+        }
+        $w = $rhythmWeeks === null || $rhythmWeeks <= 0 ? null : min(52, $rhythmWeeks);
+        $this->store->saveMemberRhythm($serviceId, $uid, ['rhythmWeeks' => $w, 'rhythmStart' => self::date($rhythmStart)]);
+        $this->teams->reset();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Turnus-Reihenfolge eines Dienstes: uids in der gewünschten Reihenfolge (nicht genannte verlieren ihre Stelle). */
+    #[NoAdminRequired]
+    public function saveTurnus(int $serviceId, array $uids = []): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $members = $this->teams->members($serviceId);
+        $i = 0;
+        $seen = [];
+        foreach ($uids as $u) {
+            if (is_string($u) && isset($members[$u]) && !isset($seen[$u])) {
+                $seen[$u] = true;
+                $this->store->saveMemberRhythm($serviceId, $u, ['turnus' => $i++]);
+            }
+        }
+        foreach ($members as $u => $m) {
+            if (!isset($seen[$u]) && $m['turnus'] !== null) {
+                $this->store->saveMemberRhythm($serviceId, $u, ['turnus' => null]);
+            }
+        }
+        $this->teams->reset();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    #[NoAdminRequired]
+    public function removeMember(int $serviceId, string $uid): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $m = $this->teams->members($serviceId)[$uid] ?? null;
+        if ($m && $m['inGroup']) {
+            return $this->bad($m['name'] . ' ist über die Nextcloud-Gruppe Mitglied – bitte „aktiv“ ausschalten oder aus der Gruppe nehmen.');
+        }
+        $this->store->deleteMember($serviceId, $uid);
+        $this->sync();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Konten suchen (zum Hinzufügen von Mitgliedern und Verantwortlichen); ext=1: auch Personen ohne Konto. */
+    #[NoAdminRequired]
+    public function users(string $search = '', int $ext = 0): JSONResponse {
+        if (!$this->anyManager()) {
+            return $this->forbidden();
+        }
+        $q = trim($search);
+        if (mb_strlen($q) < 2) {
+            return new JSONResponse(['users' => []]);
+        }
+        $list = $this->settings->searchUsers($q, 10);
+        if ($ext) {
+            $list = array_merge($list, $this->settings->searchPersons($q, 10));
+        }
+        return new JSONResponse(['users' => $list]);
+    }
+
+    /**
+     * Person ohne Nextcloud-Konto anlegen bzw. ändern (Name, E-Mail für Benachrichtigungen).
+     * Mit serviceId wird die neue Person gleich Mitglied dieses Dienstes.
+     */
+    #[NoAdminRequired]
+    public function savePerson(string $name = '', string $email = '', string $uid = '', int $serviceId = 0): JSONResponse {
+        if (!$this->anyManager() || ($serviceId && !$this->canService($serviceId))) {
+            return $this->forbidden('Nur Verantwortliche.');
+        }
+        $name = trim(preg_replace('/\s+/u', ' ', $name));
+        $email = trim($email);
+        if ($name === '') {
+            return $this->bad('Bitte einen Namen angeben.');
+        }
+        if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return $this->bad('Die E-Mail-Adresse ist ungültig.');
+        }
+        $id = null;
+        if ($uid !== '') {
+            if (!$this->settings->person($uid)) {
+                return $this->bad('Unbekannte Person.');
+            }
+            $id = (int)substr($uid, strlen(Settings::EXT));
+        }
+        $id = $this->store->savePerson($id, mb_substr($name, 0, 100), $email === '' ? null : mb_substr($email, 0, 254));
+        $uid = Settings::EXT . $id;
+        if ($serviceId) {
+            $this->store->saveMember($serviceId, $uid, true, true, true, []);
+        }
+        $this->teams->reset();
+        return new JSONResponse(['ok' => true, 'uid' => $uid, 'name' => $name]);
+    }
+
+    #[NoAdminRequired]
+    public function addPair(int $serviceId, string $a, string $b): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        if ($a === '' || $b === '' || $a === $b) {
+            return $this->bad('Bitte zwei verschiedene Personen wählen.');
+        }
+        foreach ($this->store->pairs($serviceId) as $p) {
+            if ($p['a'] === $a && $p['b'] === $b) {
+                return $this->bad('Diese Regel gibt es schon.');
+            }
+        }
+        $this->store->addPair($serviceId, $a, $b);
+        return new JSONResponse(['ok' => true]);
+    }
+
+    #[NoAdminRequired]
+    public function deletePair(int $id): JSONResponse {
+        $p = $this->store->pair($id);
+        if (!$p || !$this->canService($p['service'])) {
+            return $this->forbidden();
+        }
+        $this->store->deletePair($id);
+        return new JSONResponse(['ok' => true]);
+    }
+
+    // ------------------------------------------------------------ Kalender der Person
+
+    #[NoAdminRequired]
+    public function myCalendar(): JSONResponse {
+        return new JSONResponse(['prefs' => $this->calendar->prefs($this->uid), 'calendars' => $this->calendar->calendarsOf($this->uid)]);
+    }
+
+    #[NoAdminRequired]
+    public function saveMyCalendar(bool $read = true, bool $write = true, ?array $ids = null): JSONResponse {
+        $this->calendar->savePrefs($this->uid, $read, $write, $ids);
+        $this->sync();
+        return $this->myCalendar();
+    }
+
+    // ------------------------------------------------------------ Termine
+
+    #[NoAdminRequired]
+    public function saveSeries(): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Termine legen nur Gesamtverantwortliche an.');
+        }
+        $b = $this->body();
+        $d = [
+            'title' => mb_substr(trim((string)($b['title'] ?? '')), 0, 200),
+            'weekday' => (int)($b['weekday'] ?? 0),
+            'start' => self::time($b['start'] ?? null),
+            'end' => self::time($b['end'] ?? null),
+            'interval' => max(1, min(8, (int)($b['interval'] ?? 1))),
+            'nth' => (int)($b['nth'] ?? 0),
+            'from' => self::date($b['from'] ?? null),
+            'until' => self::date($b['until'] ?? null),
+            'color' => self::color($b['color'] ?? null),
+            'services' => $this->serviceIds($b['services'] ?? []),
+            'kind' => ($b['kind'] ?? 'time') === 'week' ? 'week' : 'time',
+        ];
+        if ($d['kind'] === 'week') {
+            // Wochen-Eintrag: Montag bis Sonntag, ohne Uhrzeit
+            $d['weekday'] = 1;
+            $d['start'] = $d['end'] = '00:00';
+            $d['nth'] = 0;
+        }
+        if ($d['title'] === '' || $d['weekday'] < 1 || $d['weekday'] > 7 || !$d['start'] || !$d['end'] || !$d['from']
+            || !in_array($d['nth'], [-1, 0, 1, 2, 3, 4, 5], true)) {
+            return $this->bad('Bitte Titel, Wochentag, Uhrzeiten und Beginn angeben.');
+        }
+        if (!$d['services']) {
+            return $this->bad('Bitte mindestens einen Dienst wählen.');
+        }
+        $id = isset($b['id']) && (int)$b['id'] > 0 ? (int)$b['id'] : null;
+        if ($id) {
+            // geänderte Reihe: noch nicht freigegebene künftige Termine neu erzeugen lassen
+            $this->store->deleteOpenSeriesEvents($id, time());
+        }
+        $this->store->saveSeries($id, $d);
+        // Termine gleich für die nächsten 6 Monate anlegen (als Entwurf, ohne Einteilung) – so sind sie sofort im Kalender
+        $tz = $this->settings->timezone();
+        $this->plan->generateSeries((new \DateTimeImmutable('today', $tz))->format('Y-m-d'), (new \DateTimeImmutable('today', $tz))->modify('+6 months')->format('Y-m-d'));
+        $this->sync();
+        return new JSONResponse(['series' => $this->store->series()]);
+    }
+
+    #[NoAdminRequired]
+    public function deleteSeries(int $id): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Termine löschen nur Gesamtverantwortliche.');
+        }
+        $this->store->deleteOpenSeriesEvents($id, time());
+        $this->store->deleteSeries($id);
+        $this->sync();
+        return new JSONResponse(['series' => $this->store->series()]);
+    }
+
+    #[NoAdminRequired]
+    public function events(string $from = '', string $to = ''): JSONResponse {
+        $tz = $this->settings->timezone();
+        $f = self::date($from) ?? (new \DateTimeImmutable('today', $tz))->format('Y-m-d');
+        $t = self::date($to) ?? (new \DateTimeImmutable($f, $tz))->modify('+3 months')->format('Y-m-d');
+        $fts = (new \DateTimeImmutable($f, $tz))->getTimestamp();
+        $tts = (new \DateTimeImmutable($t, $tz))->modify('+1 day')->getTimestamp();
+        return new JSONResponse(['events' => $this->plan->eventsFor($this->uid, $fts, $tts)]);
+    }
+
+    #[NoAdminRequired]
+    public function saveEvent(): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Termine ändern nur Gesamtverantwortliche.');
+        }
+        $b = $this->body();
+        $tz = $this->settings->timezone();
+        $id = isset($b['id']) && (int)$b['id'] > 0 ? (int)$b['id'] : null;
+        $data = [];
+        if (isset($b['title'])) {
+            $data['title'] = mb_substr(trim((string)$b['title']), 0, 200);
+        }
+        if (isset($b['note'])) {
+            $data['note'] = mb_substr(trim((string)$b['note']), 0, 500);
+        }
+        if (array_key_exists('color', $b)) {
+            $data['color'] = self::color($b['color']);
+        }
+        if (isset($b['cancelled'])) {
+            $data['cancelled'] = self::bool($b['cancelled']) ? 1 : 0;
+        }
+        if (isset($b['date']) && self::bool($b['allweek'] ?? false)) {
+            // ganze Woche: Montag 0 Uhr bis nächster Montag 0 Uhr
+            $date = self::date($b['date']);
+            if (!$date) {
+                return $this->bad('Bitte ein Datum angeben.');
+            }
+            $mon = (new \DateTimeImmutable($date, $tz))->modify('monday this week')->setTime(0, 0);
+            $data['start_ts'] = $mon->getTimestamp();
+            $data['end_ts'] = $mon->modify('+7 days')->getTimestamp();
+            $data['allweek'] = 1;
+        } elseif (isset($b['date'])) {
+            $data['allweek'] = 0;
+            $date = self::date($b['date']);
+            $st = self::time($b['start'] ?? null);
+            $en = self::time($b['end'] ?? null);
+            if (!$date || !$st || !$en) {
+                return $this->bad('Bitte Datum und Uhrzeiten angeben.');
+            }
+            $s = new \DateTimeImmutable("$date $st", $tz);
+            $e = new \DateTimeImmutable("$date $en", $tz);
+            if ($e <= $s) {
+                $e = $e->modify('+1 day');
+            }
+            $data['start_ts'] = $s->getTimestamp();
+            $data['end_ts'] = $e->getTimestamp();
+        }
+        $services = array_key_exists('services', $b) ? $this->serviceIds($b['services']) : null;
+        if (!$id && (empty($data['title']) || !isset($data['start_ts']))) {
+            return $this->bad('Bitte Titel, Datum und Uhrzeiten angeben.');
+        }
+        if (!$id && !$services) {
+            return $this->bad('Bitte mindestens einen Dienst wählen.');
+        }
+        if ($services !== null && !$services) {
+            return $this->bad('Bitte mindestens einen Dienst wählen.');
+        }
+        $before = $id ? $this->store->event($id) : null;
+        if ($id && !$before) {
+            return new JSONResponse(['error' => 'Termin nicht gefunden.'], Http::STATUS_NOT_FOUND);
+        }
+        // Termin einer Reihe: „dieser und alle folgenden“ bzw. „alle“
+        $scope = in_array($b['scope'] ?? 'one', ['one', 'following', 'all'], true) ? (string)$b['scope'] : 'one';
+        if ($before && $before['series'] && $scope !== 'one' && !isset($data['cancelled'])) {
+            return $this->saveSeriesEvents($before, $data, $services, $scope);
+        }
+        $id = $this->store->saveEvent($id, $data);
+        if ($services !== null) {
+            $this->store->setEventServices($id, $services);
+        }
+        $this->sync();
+        if ($before && isset($data['cancelled']) && (bool)$data['cancelled'] !== $before['cancelled']) {
+            $this->notify->eventCancelled($this->store->event($id), (bool)$data['cancelled']);
+        }
+        if ($before && isset($data['start_ts']) && $data['start_ts'] !== $before['start']) {
+            $this->notify->eventMoved($this->store->event($id), $before['start']);
+        }
+        return new JSONResponse(['id' => $id]);
+    }
+
+    /**
+     * Änderung eines Reihen-Termins auf weitere Termine der Reihe übertragen (wie in Outlook).
+     * Titel, Farbe, Dienste und Uhrzeit (bei wöchentlichen Reihen auch der Tag) gelten für alle betroffenen Termine;
+     * die Reihe selbst wird angepasst, damit künftig ergänzte Termine passen. „Folgende“ teilt die Reihe.
+     */
+    private function saveSeriesEvents(array $before, array $data, ?array $services, string $scope): JSONResponse {
+        $tz = $this->settings->timezone();
+        $series = $this->store->oneSeries((int)$before['series']);
+        if (!$series) {
+            return $this->bad('Die Reihe gibt es nicht mehr.');
+        }
+        $local = fn (int $ts) => (new \DateTimeImmutable('@' . $ts))->setTimezone($tz);
+        $dayDelta = 0;
+        $newStart = $newEnd = null;
+        $timed = empty($before['allweek']) && empty($data['allweek']) && isset($data['start_ts']);
+        if ($timed) {
+            $ob = $local($before['start'])->setTime(0, 0);
+            $nb = $local($data['start_ts'])->setTime(0, 0);
+            $dayDelta = (int)$ob->diff($nb)->format('%r%a');
+            $newStart = $local($data['start_ts'])->format('H:i');
+            $newEnd = $local($data['end_ts'])->format('H:i');
+            if ($dayDelta !== 0 && $series['nth'] !== 0) {
+                return $this->bad('Bei monatlichen Reihen lässt sich das Datum nur für einen einzelnen Termin ändern.');
+            }
+        }
+        $origDate = $local($before['start'])->format('Y-m-d');
+        // neue Fassung der Reihe
+        $def = $series;
+        if (isset($data['title']) && $data['title'] !== '') {
+            $def['title'] = $data['title'];
+        }
+        if (array_key_exists('color', $data)) {
+            $def['color'] = $data['color'];
+        }
+        if ($services !== null && $services) {
+            $def['services'] = $services;
+        }
+        if ($timed) {
+            $def['start'] = $newStart;
+            $def['end'] = $newEnd;
+            if ($dayDelta !== 0) {
+                $def['weekday'] = ((($series['weekday'] - 1 + $dayDelta) % 7) + 7) % 7 + 1;
+            }
+        }
+        $todayTs = (new \DateTimeImmutable('today', $tz))->getTimestamp();
+        $fromTs = $scope === 'following' ? $before['start'] : min($todayTs, $before['start']);
+        $targetSeries = $series['id'];
+        if ($scope === 'following' && $series['from'] < $origDate) {
+            // Reihe teilen: alte endet am Tag davor, ab hier gilt eine neue Reihe
+            $old = $series;
+            $old['until'] = (new \DateTimeImmutable($origDate, $tz))->modify('-1 day')->format('Y-m-d');
+            $this->store->saveSeries($series['id'], $old);
+            $def['from'] = (new \DateTimeImmutable($origDate, $tz))->modify(($dayDelta >= 0 ? '+' : '') . $dayDelta . ' days')->format('Y-m-d');
+            $targetSeries = $this->store->saveSeries(null, $def);
+        } else {
+            $this->store->saveSeries($series['id'], $def);
+        }
+        $count = 0;
+        foreach ($this->store->seriesEvents($series['id'], $fromTs) as $e) {
+            $upd = ['series_id' => $targetSeries];
+            if (isset($data['title']) && $data['title'] !== '') {
+                $upd['title'] = $data['title'];
+            }
+            if (array_key_exists('color', $data)) {
+                $upd['color'] = $data['color'];
+            }
+            if ($e['id'] === $before['id'] && isset($data['note'])) {
+                $upd['note'] = $data['note'];
+            }
+            $oldStart = $e['start'];
+            if ($timed) {
+                $day = $local($e['start'])->modify(($dayDelta >= 0 ? '+' : '') . $dayDelta . ' days')->format('Y-m-d');
+                $st = new \DateTimeImmutable("$day $newStart", $tz);
+                $en = new \DateTimeImmutable("$day $newEnd", $tz);
+                if ($en <= $st) {
+                    $en = $en->modify('+1 day');
+                }
+                $upd['start_ts'] = $st->getTimestamp();
+                $upd['end_ts'] = $en->getTimestamp();
+                $upd['series_ts'] = $st->getTimestamp();
+            }
+            $this->store->saveEvent($e['id'], $upd);
+            if ($services !== null && $services) {
+                $this->store->setEventServices($e['id'], $services);
+            }
+            if ($timed && $upd['start_ts'] !== $oldStart) {
+                $this->notify->eventMoved($this->store->event($e['id']), $oldStart);
+            }
+            $count++;
+        }
+        $this->plan->generateSeries((new \DateTimeImmutable('today', $tz))->format('Y-m-d'), (new \DateTimeImmutable('today', $tz))->modify('+6 months')->format('Y-m-d'));
+        $this->sync();
+        return new JSONResponse(['id' => $before['id'], 'count' => $count]);
+    }
+
+    /** Zwei Plätze eines Dienstes im selben Termin tauschen (z. B. Ton ↔ Aufnahme). */
+    #[NoAdminRequired]
+    public function swapSlots(int $eventId, int $serviceId, int $a, int $b, bool $week = false): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $ev = $this->store->event($eventId);
+        $svc = $this->teams->service($serviceId);
+        $n = $svc ? count($svc['positions']) : 0;
+        if (!$ev || !array_key_exists($serviceId, $ev['svc']) || $a === $b || $a < 1 || $b < 1 || $a > $n || $b > $n) {
+            return $this->bad('Ungültiger Platz.');
+        }
+        if (!empty($svc['fixedPositions'])) {
+            return $this->bad('Bei „' . $svc['name'] . '“ sind die Plätze fest – sie werden nicht untereinander getauscht.');
+        }
+        $ua = $this->store->slot($eventId, $serviceId, $a);
+        $ub = $this->store->slot($eventId, $serviceId, $b);
+        foreach ($week ? $this->plan->weekGroup($ev, $serviceId) : [$ev] as $g) {
+            $this->store->setAssignment($g['id'], $serviceId, $a, $ub, true);
+            $this->store->setAssignment($g['id'], $serviceId, $b, $ua, true);
+            $this->swaps->slotChangedByManager($g['id'], $serviceId, $a, $this->uid);
+            $this->swaps->slotChangedByManager($g['id'], $serviceId, $b, $this->uid);
+        }
+        $this->notify->assignmentChanged($ev, $serviceId, $a, $ua, $ub, $this->uid);
+        $this->notify->assignmentChanged($ev, $serviceId, $b, $ub, $ua, $this->uid);
+        if (!empty($ev['svc'][$serviceId])) {
+            $this->sync();
+        }
+        return new JSONResponse(['ok' => true]);
+    }
+
+    #[NoAdminRequired]
+    public function deleteEvent(int $id): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Termine löschen nur Gesamtverantwortliche.');
+        }
+        $ev = $this->store->event($id);
+        if ($ev && $ev['series'] !== null) {
+            // Serientermin nicht löschen (würde neu erzeugt), sondern absagen
+            $this->store->saveEvent($id, ['cancelled' => 1]);
+        } else {
+            $this->store->deleteEvent($id);
+        }
+        $this->sync();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    #[NoAdminRequired]
+    public function assign(int $eventId, int $serviceId, int $position, string $uid = '', bool $week = false): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $ev = $this->store->event($eventId);
+        $svc = $this->teams->service($serviceId);
+        if (!$ev || !array_key_exists($serviceId, $ev['svc']) || $position < 1 || $position > count($svc['positions'])) {
+            return $this->bad('Ungültiger Platz.');
+        }
+        if ($uid !== '' && !$this->teams->isMember($uid, $serviceId)) {
+            return $this->bad('Diese Person gehört nicht zum Dienst „' . $svc['name'] . '“.');
+        }
+        $old = $this->store->slot($eventId, $serviceId, $position);
+        // Wochendienst: nur dieser Termin – außer ausdrücklich „für alle Termine dieser Woche“
+        foreach ($week ? $this->plan->weekGroup($ev, $serviceId) : [$ev] as $g) {
+            $this->store->setAssignment($g['id'], $serviceId, $position, $uid === '' ? null : $uid, true);
+            $this->swaps->slotChangedByManager($g['id'], $serviceId, $position, $this->uid);
+        }
+        $this->notify->assignmentChanged($ev, $serviceId, $position, $old, $uid === '' ? null : $uid, $this->uid);
+        if (!empty($ev['svc'][$serviceId])) {
+            $this->sync();
+        }
+        return new JSONResponse(['ok' => true]);
+    }
+
+    #[NoAdminRequired]
+    public function candidates(int $eventId, int $serviceId, int $position, bool $week = false): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $ev = $this->store->event($eventId);
+        return new JSONResponse([
+            'candidates' => $this->plan->candidates($eventId, $serviceId, $position, $week),
+            // Wochendienst: wie viele Termine hat diese Woche (für „für alle Termine dieser Woche“)
+            'weekCount' => $ev ? count($this->plan->weekGroup($ev, $serviceId)) : 1,
+        ]);
+    }
+
+    // ------------------------------------------------------------ Abwesenheiten
+
+    #[NoAdminRequired]
+    public function absences(string $uid = ''): JSONResponse {
+        $list = $this->anyManager() ? $this->store->absences($uid === '' ? null : $uid) : $this->store->absences($this->uid);
+        foreach ($list as &$a) {
+            $a['name'] = $this->settings->displayName($a['uid']);
+        }
+        return new JSONResponse(['absences' => $list]);
+    }
+
+    #[NoAdminRequired]
+    public function saveAbsence(): JSONResponse {
+        $b = $this->body();
+        $uid = (string)($b['uid'] ?? '');
+        if ($uid === '' || !$this->anyManager() || !$this->settings->personExists($uid)) {
+            $uid = $this->uid;
+        }
+        $wd = array_values(array_unique(array_filter(array_map('intval', (array)($b['weekdays'] ?? [])), fn ($d) => $d >= 1 && $d <= 7)));
+        sort($wd);
+        $d = [
+            'uid' => $uid,
+            'from' => self::date($b['from'] ?? null),
+            'to' => self::date($b['to'] ?? null),
+            'weekdays' => count($wd) === 7 ? [] : $wd,
+            'interval' => max(1, min(8, (int)($b['interval'] ?? 1))),
+            'timeFrom' => self::time($b['timeFrom'] ?? null),
+            'timeTo' => self::time($b['timeTo'] ?? null),
+            'note' => mb_substr(trim((string)($b['note'] ?? '')), 0, 200) ?: null,
+        ];
+        if (!$d['from']) {
+            return $this->bad('Bitte ein Startdatum angeben.');
+        }
+        if ($d['to'] && $d['to'] < $d['from']) {
+            return $this->bad('Das Enddatum liegt vor dem Startdatum.');
+        }
+        if (($d['timeFrom'] === null) !== ($d['timeTo'] === null)) {
+            return $this->bad('Bitte beide Uhrzeiten angeben oder keine (ganzer Tag).');
+        }
+        $this->store->saveAbsence($d);
+        return $this->absences();
+    }
+
+    #[NoAdminRequired]
+    public function deleteAbsence(int $id): JSONResponse {
+        $a = $this->store->absence($id);
+        if (!$a) {
+            return new JSONResponse(['error' => 'Nicht gefunden.'], Http::STATUS_NOT_FOUND);
+        }
+        if ($a['uid'] !== $this->uid && !$this->anyManager()) {
+            return $this->forbidden();
+        }
+        $this->store->deleteAbsence($id);
+        return new JSONResponse(['ok' => true]);
+    }
+
+    // ------------------------------------------------------------ Planen
+
+    /** Gewählte Dienste, auf die beschränkt, die man planen darf (leer = alle eigenen). */
+    private function planServices($list): array {
+        $managed = $this->teams->managedServices($this->uid);
+        $want = $this->serviceIds($list);
+        return $want ? array_values(array_intersect($want, $managed)) : $managed;
+    }
+
+    #[NoAdminRequired]
+    public function propose(string $from, string $to, array $services = [], bool $keepManual = false, bool $includePublished = false, array $events = []): JSONResponse {
+        $sids = $this->planServices($services);
+        if (!$sids) {
+            return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
+        }
+        if (!($r = $this->range($from, $to))) {
+            return $this->bad('Bitte einen gültigen Zeitraum wählen.');
+        }
+        $empty = array_filter($sids, fn ($s) => !$this->teams->activeMembers($s));
+        if (count($empty) === count($sids)) {
+            return $this->bad('Die gewählten Dienste haben noch keine aktiven Mitglieder.');
+        }
+        $res = $this->plan->propose($r[0], $r[1], $sids, $keepManual, $includePublished, $events ? array_map('intval', $events) : null);
+        if (!empty($res['unpublished'])) {
+            $this->sync(); // wieder Entwurf → aus den Kalendern nehmen, bis neu freigegeben wird
+        }
+        return new JSONResponse($res);
+    }
+
+    #[NoAdminRequired]
+    public function publish(string $from, string $to, array $services = [], array $events = []): JSONResponse {
+        $sids = $this->planServices($services);
+        if (!$sids) {
+            return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
+        }
+        if (!($r = $this->range($from, $to))) {
+            return $this->bad('Bitte einen gültigen Zeitraum wählen.');
+        }
+        $done = $this->plan->publish($r[0], $r[1], $sids, $events ? array_map('intval', $events) : null);
+        $this->sync();
+        $this->notify->published($done);
+        return new JSONResponse(['published' => count($done), 'parts' => array_sum(array_map('count', $done))]);
+    }
+
+    #[NoAdminRequired]
+    public function stats(string $from = '', string $to = ''): JSONResponse {
+        $managed = $this->teams->managedServices($this->uid);
+        if (!$managed) {
+            return $this->forbidden();
+        }
+        $tz = $this->settings->timezone();
+        $f = self::date($from) ?? (new \DateTimeImmutable('today', $tz))->modify('-1 year')->format('Y-m-d');
+        $t = self::date($to) ?? (new \DateTimeImmutable('today', $tz))->modify('+1 year')->format('Y-m-d');
+        $fts = (new \DateTimeImmutable($f, $tz))->getTimestamp();
+        $tts = (new \DateTimeImmutable($t, $tz))->modify('+1 day')->getTimestamp();
+        return new JSONResponse(['stats' => $this->plan->stats($fts, $tts, $managed)]);
+    }
+
+    // ------------------------------------------------------------ Benachrichtigungen
+
+    #[NoAdminRequired]
+    public function myNotify(): JSONResponse {
+        return new JSONResponse($this->notify->prefs($this->uid));
+    }
+
+    #[NoAdminRequired]
+    public function saveMyNotify(bool $mail = true, array $reminders = []): JSONResponse {
+        $this->notify->savePrefs($this->uid, $mail, $reminders);
+        return $this->myNotify();
+    }
+
+    #[NoAdminRequired]
+    public function testNotify(): JSONResponse {
+        $this->notify->send($this->uid, 'test', 'Testnachricht: Benachrichtigungen funktionieren.', 'Diese Nachricht wurde im Dienstplan ausgelöst.', 'test', (string)time(), false);
+        $mail = $this->notify->mail($this->uid, 'Testnachricht: E-Mails funktionieren.', 'Diese Nachricht wurde im Dienstplan ausgelöst.');
+        return new JSONResponse(['notification' => true, 'mail' => $mail, 'email' => $this->notify->prefs($this->uid)['email']]);
+    }
+
+    // ------------------------------------------------------------ Tauschen / Abgeben
+
+    // ------------------------------------------------------------ Feiertage und Ferien
+
+    #[NoAdminRequired]
+    public function holidays(): JSONResponse {
+        $y = (int)date('Y');
+        return new JSONResponse(['prefs' => $this->holidays->prefs($this->uid), 'holidays' => $this->holidays->forUser($this->uid, $y - 1, $y + 2)]);
+    }
+
+    #[NoAdminRequired]
+    public function saveHolidays(string $state = 'default', bool $feiertage = true, bool $ferien = true): JSONResponse {
+        $this->holidays->savePrefs($this->uid, $state, $feiertage, $ferien);
+        return $this->holidays();
+    }
+
+    /** Schulferien sofort neu holen (nur Nextcloud-Admins). */
+    #[NoAdminRequired]
+    public function refreshHolidays(): JSONResponse {
+        if (!$this->settings->isAdmin($this->uid)) {
+            return $this->forbidden();
+        }
+        if (!$this->holidays->refresh()) {
+            return new JSONResponse(['error' => 'Schulferien konnten nicht geladen werden (keine Verbindung zu openholidaysapi.org?).'], Http::STATUS_BAD_GATEWAY);
+        }
+        return $this->holidays();
+    }
+
+    #[NoAdminRequired]
+    public function swaps(): JSONResponse {
+        return new JSONResponse($this->swaps->overview($this->uid));
+    }
+
+    #[NoAdminRequired]
+    public function swapOptions(int $eventId, int $serviceId, int $position): JSONResponse {
+        return new JSONResponse(['options' => $this->swaps->options($this->uid, $eventId, $serviceId, $position)]);
+    }
+
+    private function swapCall(callable $fn): JSONResponse {
+        try {
+            $r = $fn();
+        } catch (\InvalidArgumentException $e) {
+            return $this->bad($e->getMessage());
+        }
+        return new JSONResponse(['swap' => $r]);
+    }
+
+    #[NoAdminRequired]
+    public function requestSwap(int $eventId, int $serviceId, int $position, string $kind, string $to = '', int $otherEventId = 0, int $otherServiceId = 0, int $otherPosition = 0, string $note = ''): JSONResponse {
+        return $this->swapCall(fn () => $this->swaps->request($this->uid, $eventId, $serviceId, $position,
+            in_array($kind, ['ask', 'trade', 'open'], true) ? $kind : 'ask', $to ?: null, $otherEventId ?: null, $otherServiceId ?: null, $otherPosition ?: null,
+            mb_substr(trim($note), 0, 200) ?: null));
+    }
+
+    #[NoAdminRequired]
+    public function answerSwap(int $id, bool $accept): JSONResponse {
+        return $this->swapCall(fn () => $this->swaps->answer($this->uid, $id, $accept));
+    }
+
+    #[NoAdminRequired]
+    public function takeSwap(int $id): JSONResponse {
+        return $this->swapCall(fn () => $this->swaps->take($this->uid, $id));
+    }
+
+    #[NoAdminRequired]
+    public function cancelSwap(int $id): JSONResponse {
+        return $this->swapCall(fn () => $this->swaps->cancel($this->uid, $id));
+    }
+}

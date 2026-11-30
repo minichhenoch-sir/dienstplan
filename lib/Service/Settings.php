@@ -1,0 +1,191 @@
+<?php
+declare(strict_types=1);
+
+namespace OCA\Dienstplan\Service;
+
+use OCA\Dienstplan\Db\Store;
+use OCP\IAppConfig;
+use OCP\IConfig;
+use OCP\IGroupManager;
+use OCP\IUserManager;
+
+/** Übergreifende Einstellungen und Rechte (Gesamtverantwortliche). */
+class Settings {
+    public const APP = 'dienstplan';
+    /** Kennung von Personen ohne Nextcloud-Konto: „ext:<id>“ */
+    public const EXT = 'ext:';
+
+    /** @var array<int,array{id:int,name:string,email:?string}>|null */
+    private ?array $persons = null;
+
+    public function __construct(
+        private IAppConfig $appConfig,
+        private IConfig $config,
+        private IGroupManager $groups,
+        private IUserManager $users,
+        private Store $store,
+    ) {
+    }
+
+    // ------------------------------------------------ Personen ohne Konto
+
+    public static function isExternal(string $uid): bool {
+        return str_starts_with($uid, self::EXT);
+    }
+
+    /** @return array<int,array{id:int,name:string,email:?string}> */
+    public function persons(): array {
+        return $this->persons ??= $this->store->persons();
+    }
+
+    public function resetPersons(): void {
+        $this->persons = null;
+    }
+
+    /** Person ohne Konto zu einer Kennung „ext:<id>“ (sonst null). */
+    public function person(string $uid): ?array {
+        return self::isExternal($uid) ? ($this->persons()[(int)substr($uid, strlen(self::EXT))] ?? null) : null;
+    }
+
+    /** Konto oder Person ohne Konto vorhanden? */
+    public function personExists(string $uid): bool {
+        return self::isExternal($uid) ? $this->person($uid) !== null : $this->userExists($uid);
+    }
+
+    /** E-Mail-Adresse (Konto bzw. Person ohne Konto). */
+    public function email(string $uid): ?string {
+        if (self::isExternal($uid)) {
+            return $this->person($uid)['email'] ?? null;
+        }
+        return $this->users->get($uid)?->getEMailAddress() ?: null;
+    }
+
+    /** @return string[] ausdrücklich festgelegte Gesamtverantwortliche */
+    public function leads(): array {
+        $v = json_decode($this->appConfig->getValueString(self::APP, 'managers', '[]'), true);
+        return is_array($v) ? array_values(array_filter($v, 'is_string')) : [];
+    }
+
+    public function timezone(): \DateTimeZone {
+        $tz = $this->appConfig->getValueString(self::APP, 'timezone', '');
+        if ($tz === '') {
+            $tz = $this->config->getSystemValueString('default_timezone', 'Europe/Berlin');
+        }
+        try {
+            return new \DateTimeZone($tz);
+        } catch (\Exception) {
+            return new \DateTimeZone('Europe/Berlin');
+        }
+    }
+
+    /**
+     * Was mit Terminen passiert, die in der Kalender-App im Team- bzw. gemeinsamen Kalender angelegt werden:
+     * 'create' nur anlegen · 'draft' gleich einteilen (Entwurf) · 'publish' einteilen und freigeben
+     */
+    public function calImport(): string {
+        $v = $this->appConfig->getValueString(self::APP, 'cal_import', 'create');
+        return in_array($v, ['create', 'draft', 'publish'], true) ? $v : 'create';
+    }
+
+    public function setCalImport(string $mode): void {
+        $this->appConfig->setValueString(self::APP, 'cal_import', in_array($mode, ['create', 'draft', 'publish'], true) ? $mode : 'create');
+    }
+
+    /** Gemeinsamer Kalender aller Dienste (ein Eintrag je Termin): Besitzer ('' = aus) und Freigaben */
+    public function sharedAllOwner(): string {
+        return $this->appConfig->getValueString(self::APP, 'shared_all_owner', '');
+    }
+
+    public function setSharedAllOwner(string $uid): void {
+        $this->appConfig->setValueString(self::APP, 'shared_all_owner', $uid);
+        if ($uid === '') {
+            $this->appConfig->setValueString(self::APP, 'shared_all_with', '[]');
+        }
+    }
+
+    public function sharedAllWith(): array {
+        $v = json_decode($this->appConfig->getValueString(self::APP, 'shared_all_with', '[]'), true);
+        return is_array($v) ? array_values(array_filter($v, 'is_string')) : [];
+    }
+
+    public function setSharedAllWith(array $hrefs): void {
+        $this->appConfig->setValueString(self::APP, 'shared_all_with', json_encode(array_values($hrefs)));
+    }
+
+    public function saveLeads(array $uids): void {
+        $m = array_values(array_unique(array_filter($uids, fn ($u) => is_string($u) && $this->users->userExists($u))));
+        $this->appConfig->setValueString(self::APP, 'managers', json_encode($m));
+    }
+
+    public function isAdmin(string $uid): bool {
+        return $uid !== '' && $this->groups->isAdmin($uid);
+    }
+
+    /** Gesamtverantwortlich: legt Dienste und Termine an (Admins immer). */
+    public function isLead(string $uid): bool {
+        return $this->isAdmin($uid) || in_array($uid, $this->leads(), true);
+    }
+
+    /** @return array<string,string> uid => Anzeigename (aktive Konten einer Gruppe) */
+    public function groupUsers(string $gid): array {
+        if ($gid === '' || !($group = $this->groups->get($gid))) {
+            return [];
+        }
+        $out = [];
+        foreach ($group->getUsers() as $u) {
+            if ($u->isEnabled()) {
+                $out[$u->getUID()] = $u->getDisplayName();
+            }
+        }
+        return $out;
+    }
+
+    /** @return string[] Nextcloud-Admins */
+    public function admins(): array {
+        return array_keys($this->groupUsers('admin'));
+    }
+
+    public function groupList(): array {
+        $out = [];
+        foreach ($this->groups->search('') as $g) {
+            $out[] = ['id' => $g->getGID(), 'name' => $g->getDisplayName()];
+        }
+        return $out;
+    }
+
+    /** Nextcloud-Konto vorhanden? (Personen ohne Konto zählen hier nicht) */
+    public function userExists(string $uid): bool {
+        return $uid !== '' && !self::isExternal($uid) && $this->users->userExists($uid);
+    }
+
+    public function displayName(string $uid): string {
+        if (self::isExternal($uid)) {
+            return $this->person($uid)['name'] ?? 'Unbekannte Person';
+        }
+        $u = $this->users->get($uid);
+        return $u ? $u->getDisplayName() : $uid;
+    }
+
+    /** Konten suchen (für das Hinzufügen von Personen). */
+    public function searchUsers(string $q, int $limit = 10): array {
+        $out = [];
+        foreach ($this->users->searchDisplayName($q, $limit) as $u) {
+            if ($u->isEnabled()) {
+                $out[] = ['uid' => $u->getUID(), 'name' => $u->getDisplayName()];
+            }
+        }
+        return $out;
+    }
+
+    /** Personen ohne Konto suchen (Teil des Namens oder der E-Mail-Adresse). */
+    public function searchPersons(string $q, int $limit = 10): array {
+        $out = [];
+        $q = mb_strtolower($q);
+        foreach ($this->persons() as $p) {
+            if (str_contains(mb_strtolower($p['name']), $q) || str_contains(mb_strtolower((string)$p['email']), $q)) {
+                $out[] = ['uid' => self::EXT . $p['id'], 'name' => $p['name'], 'external' => true];
+            }
+        }
+        return array_slice($out, 0, $limit);
+    }
+}

@@ -1,0 +1,612 @@
+<?php
+declare(strict_types=1);
+
+namespace OCA\Dienstplan\Controller;
+
+use OCA\Dienstplan\AppInfo\Application;
+use OCA\Dienstplan\Service\HolidayService;
+use OCA\Dienstplan\Service\IconService;
+use OCA\Dienstplan\Service\PlanService;
+use OCA\Dienstplan\Service\Settings;
+use OCA\Dienstplan\Service\TeamService;
+use OCP\AppFramework\Controller;
+use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
+use OCP\AppFramework\Http\Attribute\PublicPage;
+use OCP\AppFramework\Http\ContentSecurityPolicy;
+use OCP\AppFramework\Http\DataDisplayResponse;
+use OCP\AppFramework\Http\JSONResponse;
+use OCP\AppFramework\Http\TemplateResponse;
+use OCP\App\IAppManager;
+use OCP\Defaults;
+use OCP\IURLGenerator;
+use OCP\IRequest;
+use OCP\IUserSession;
+use OCP\Util;
+
+class PageController extends Controller {
+    private const WD = ['', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+    private const MONTHS = ['', 'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+    public function __construct(
+        IRequest $request,
+        private IUserSession $session,
+        private PlanService $plan,
+        private Settings $settings,
+        private TeamService $teams,
+        private IURLGenerator $url,
+        private IAppManager $apps,
+        private Defaults $defaults,
+        private IconService $icons,
+        private HolidayService $holidays,
+    ) {
+        parent::__construct(Application::APP_ID, $request);
+    }
+
+    private function primary(): string {
+        $c = $this->defaults->getColorPrimary();
+        return preg_match('/^#?[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/', (string)$c) ? '#' . ltrim($c, '#') : '#0082c9';
+    }
+
+    private function iconUrl(string $kind, int $size): string {
+        // Farbe in der Adresse: ändert sich die Nextcloud-Farbe, gibt es eine neue Datei
+        return $this->url->linkToRoute(Application::APP_ID . '.page.icon', ['kind' => $kind, 'size' => $size]) . '?c=' . substr(md5($this->primary() . $this->version()), 0, 8);
+    }
+
+    private function version(): string {
+        return $this->apps->getAppVersion(Application::APP_ID);
+    }
+
+    /** Daten, die die Oberfläche zum Start braucht (in beiden Fassungen gleich). */
+    private function bootParams(bool $standalone): array {
+        $v = $this->version();
+        $asset = fn ($f) => $this->url->linkTo(Application::APP_ID, $f) . '?v=' . $v;
+        $primary = $this->primary();
+        return [
+            'standalone' => $standalone,
+            'version' => $v,
+            'uid' => $this->session->getUser()?->getUID() ?? '',
+            'displayName' => $this->session->getUser()?->getDisplayName() ?? '',
+            'base' => rtrim($this->url->linkToRoute(Application::APP_ID . '.page.index'), '/'),
+            'appUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
+            'embeddedUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),
+            'swUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.sw'),
+            'manifestUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.manifest'),
+            'loginUrl' => $this->url->linkToRoute('core.login.showLoginForm', ['redirect_url' => $this->url->linkToRoute(Application::APP_ID . '.page.app')]),
+            'css' => $asset('css/app.css'),
+            'js' => $asset('js/app.js'),
+            'icon' => $this->iconUrl('apple', 180),
+            'icon192' => $this->iconUrl('any', 192),
+            'primary' => $primary,
+            'primaryText' => self::contrast($primary),
+            'token' => \OCP\Util::callRegister(),
+        ];
+    }
+
+    private static function contrast(string $hex): string {
+        $hex = ltrim($hex, '#');
+        if (strlen($hex) === 3) {
+            $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+        }
+        [$r, $g, $b] = array_map('hexdec', str_split(substr($hex . '000000', 0, 6), 2));
+        return (0.299 * $r + 0.587 * $g + 0.114 * $b) / 255 > 0.6 ? '#000000' : '#ffffff';
+    }
+
+    /** In Nextcloud mit Kopfleiste. */
+    #[NoAdminRequired]
+    #[NoCSRFRequired]
+    public function index(): TemplateResponse {
+        $p = $this->bootParams(false);
+        $r = new TemplateResponse(Application::APP_ID, 'main', ['p' => $p]);
+        $csp = new ContentSecurityPolicy();
+        $csp->addAllowedWorkerSrcDomain("'self'");
+        $r->setContentSecurityPolicy($csp);
+        return $r;
+    }
+
+    /** Eigenständige Seite für die installierte App (eigenes Manifest, ohne Nextcloud-Gerüst). */
+    #[NoAdminRequired]
+    #[NoCSRFRequired]
+    public function app(): TemplateResponse {
+        $nonce = '';
+        try {
+            // NC 30–35: Klasse vorhanden; der Kurzaufruf über \OC::$server fehlt ab NC 35
+            $nonce = \OCP\Server::get(\OC\Security\CSP\ContentSecurityPolicyNonceManager::class)->getNonce();
+        } catch (\Throwable) {
+        }
+        $r = new TemplateResponse(Application::APP_ID, 'app', ['p' => $this->bootParams(true), 'nonce' => $nonce] + $this->themeLinks(), TemplateResponse::RENDER_AS_BLANK);
+        $csp = new ContentSecurityPolicy();
+        $csp->addAllowedWorkerSrcDomain("'self'");
+        $csp->addAllowedConnectDomain("'self'");
+        $r->setContentSecurityPolicy($csp);
+        return $r;
+    }
+
+    /**
+     * Nextcloud-Design auch in der installierten App: dieselben Theming-Stylesheets wie die normale Seite
+     * (System hell/dunkel per media-Abfrage, dazu die vom Nutzer gewählten Themes über data-theme-*).
+     * @return array{themeCss: array<int,array{href:string,media:string}>, themes: string[]}
+     */
+    private function themeLinks(): array {
+        $themes = [];
+        try {
+            if ($this->apps->isEnabledForUser('theming')) {
+                $svc = \OCP\Server::get('OCA\\Theming\\Service\\ThemesService');
+                $themes = array_values(array_filter(array_map('strval', (array)$svc->getEnabledThemes())));
+            }
+        } catch (\Throwable) {
+            $themes = [];
+        }
+        if (!$themes && !$this->apps->isEnabledForUser('theming')) {
+            return ['themeCss' => [], 'themes' => []];
+        }
+        $v = substr(md5($this->version() . implode(',', $themes)), 0, 8);
+        $u = fn (string $id, int $plain) => $this->url->linkToRoute('theming.Theming.getThemeStylesheet', ['themeId' => $id, 'plain' => $plain, 'v' => $v]);
+        $css = [
+            ['href' => $u('default', 1), 'media' => ''],
+            ['href' => $u('light', 1), 'media' => '(prefers-color-scheme: light)'],
+            ['href' => $u('dark', 1), 'media' => '(prefers-color-scheme: dark)'],
+        ];
+        foreach ($themes as $id) {
+            if ($id !== 'default' && preg_match('/^[a-z0-9-]+$/', $id)) {
+                $css[] = ['href' => $u($id, 0), 'media' => ''];
+            }
+        }
+        return ['themeCss' => $css, 'themes' => $themes ?: ['default']];
+    }
+
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function manifest(): JSONResponse {
+        $primary = $this->primary();
+        $icon = fn ($kind, $size, $purpose = 'any') => ['src' => $this->iconUrl($kind, $size), 'sizes' => $size . 'x' . $size, 'type' => 'image/png', 'purpose' => $purpose];
+        $r = new JSONResponse([
+            'id' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
+            'name' => 'Dienstplan',
+            'short_name' => 'Dienstplan',
+            'description' => 'Dienste einteilen, tauschen und im Blick behalten',
+            'lang' => 'de',
+            'start_url' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
+            'scope' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),
+            'display' => 'standalone',
+            'background_color' => $primary,
+            'theme_color' => $primary,
+            'icons' => [$icon('any', 192), $icon('any', 512), $icon('maskable', 192, 'maskable'), $icon('maskable', 512, 'maskable')],
+        ]);
+        $r->addHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        return $r;
+    }
+
+    /** App-Symbol in der Nextcloud-Farbe (any = abgerundet, maskable/apple = vollflächig). */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function icon(string $kind, int $size): \OCP\AppFramework\Http\Response {
+        $kind = in_array($kind, ['any', 'maskable', 'apple'], true) ? $kind : 'any';
+        $size = in_array($size, [180, 192, 512], true) ? $size : 192;
+        $png = $this->icons->png($size, $kind, $this->primary());
+        if ($png === null) {
+            $file = __DIR__ . '/../../img/' . ($kind === 'maskable' ? 'icon-maskable-512.png' : ($size >= 512 ? 'icon-512.png' : 'icon-192.png'));
+            $png = (string)file_get_contents($file);
+        }
+        $r = new DataDisplayResponse($png, 200, ['Content-Type' => 'image/png', 'Cache-Control' => 'public, max-age=604800']);
+        return $r;
+    }
+
+    /** Service Worker über eine Route, damit er für /apps/dienstplan/ gilt (statische Dateien liegen woanders). */
+    #[PublicPage]
+    #[NoCSRFRequired]
+    public function sw(): DataDisplayResponse {
+        $js = (string)file_get_contents(__DIR__ . '/../../js/sw.js');
+        $js = str_replace('__VERSION__', $this->version(), $js);
+        $r = new DataDisplayResponse($js, 200, ['Content-Type' => 'application/javascript; charset=utf-8', 'Cache-Control' => 'no-cache']);
+        // Ein Worker erbt die Richtlinie seiner eigenen Auslieferung (Erfahrung aus Audio Archive)
+        $csp = new ContentSecurityPolicy();
+        $csp->addAllowedConnectDomain("'self'");
+        $r->setContentSecurityPolicy($csp);
+        return $r;
+    }
+
+    /**
+     * Druckansicht (A4) – im Browser drucken oder „Als PDF speichern“.
+     * Drei Ansichten: Tabelle (Spalte je Dienst/Platz), Monatskalender, je Person.
+     */
+    #[NoAdminRequired]
+    #[NoCSRFRequired]
+    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = ''): TemplateResponse {
+        $uid = $this->session->getUser()?->getUID() ?? '';
+        $tz = $this->settings->timezone();
+        $layout = in_array($layout, ['table', 'weeks', 'calendar', 'people'], true) ? $layout : 'table';
+        $paper = in_array($paper, ['A3', 'A4', 'A5'], true) ? $paper : 'A4';
+        $orient = in_array($orient, ['auto', 'portrait', 'landscape'], true) ? $orient : 'auto';
+        $valid = fn ($d) => preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && strtotime($d) !== false;
+        $f = $valid($from) ? $from : (new \DateTimeImmutable('today', $tz))->format('Y-m-d');
+        $t = $valid($to) && $to >= $f ? $to : (new \DateTimeImmutable($f, $tz))->modify('+3 months')->format('Y-m-d');
+        $fts = (new \DateTimeImmutable($f, $tz))->getTimestamp();
+        $tts = (new \DateTimeImmutable($t, $tz))->modify('+1 day')->getTimestamp();
+        $withDrafts = $drafts === '1';
+        // „für jede Person“: ganzer Plan je Person mit ihr markiert – „nur meine“ passt dann nicht
+        $each = $each === '1';
+        if ($each) {
+            $mine = '';
+        }
+        $markOn = $mark !== '0';
+        $allServices = $this->teams->services();
+        // Auswahl: mehrere Dienste (services=1,2) oder einer (service=1); leer = alle
+        $sel = array_values(array_filter(array_map('intval', explode(',', $services)), fn ($id) => isset($allServices[$id])));
+        if (!$sel && $service !== '' && isset($allServices[(int)$service])) {
+            $sel = [(int)$service];
+        }
+        $svc = count($sel) === 1 ? $allServices[$sel[0]] : null;
+        // einzelne Plätze (pos=1:2,3:1 = Dienst 1 Platz 2 …); ein Dienst ohne Angabe = alle Plätze
+        $posSel = [];
+        foreach (explode(',', $pos) as $x) {
+            if (preg_match('/^(\d+):(\d+)$/', trim($x), $m) && isset($allServices[(int)$m[1]]) && (int)$m[2] >= 1 && (int)$m[2] <= count($allServices[(int)$m[1]]['positions'])) {
+                $posSel[(int)$m[1]][] = (int)$m[2];
+            }
+        }
+        foreach ($posSel as $k => $l) {
+            if (count(array_unique($l)) >= count($allServices[$k]['positions'])) {
+                unset($posSel[$k]);
+            }
+        }
+        $posOn = fn (int $sid, int $p): bool => !isset($posSel[$sid]) || in_array($p, $posSel[$sid], true);
+        $services = $allServices;
+        // Feiertage und Ferien der Person (gleiches Bundesland wie in der App)
+        $hd = $this->holidays->forUser($uid, (int)substr($f, 0, 4), (int)substr($t, 0, 4));
+        $feiMap = [];
+        foreach ($hd['feiertage'] as $x) {
+            $feiMap[$x['date']] = $x['name'];
+        }
+        $ferOf = function (string $iso) use ($hd): ?string {
+            foreach ($hd['ferien'] as $x) {
+                if ($iso >= $x['from'] && $iso <= $x['to']) {
+                    return $x['name'];
+                }
+            }
+            return null;
+        };
+        $names = [];
+        $name = function ($u) use (&$names) {
+            return $names[$u] ??= $this->settings->displayName($u);
+        };
+        $posLabel = function (array $s, int $pos): string {
+            $p = $s['positions'][$pos - 1] ?? ('Platz ' . $pos);
+            return count($s['positions']) === 1 && mb_strtolower($p) === mb_strtolower($s['name']) ? '' : $p;
+        };
+
+        // 1) Termine einsammeln
+        $rows = [];
+        $used = [];        // Dienst-IDs, die vorkommen
+        $hasDrafts = false;
+        foreach ($this->plan->eventsFor($uid, $fts, $tts) as $e) {
+            $parts = array_values(array_filter($e['parts'], fn ($p) => ($p['published'] || $withDrafts) && (!$sel || in_array($p['service'], $sel, true)) && isset($services[$p['service']])));
+            if (!$parts) {
+                continue;
+            }
+            if ($mine === '1' && !array_filter($parts, fn ($p) => (bool)array_filter((array)$p['assign'], fn ($u, $k) => $u === $uid && $posOn($p['service'], (int)$k), ARRAY_FILTER_USE_BOTH))) {
+                continue;
+            }
+            $s = (new \DateTimeImmutable('@' . $e['start']))->setTimezone($tz);
+            $en = (new \DateTimeImmutable('@' . $e['end']))->setTimezone($tz);
+            $week = !empty($e['allweek']);
+            $byService = [];
+            foreach ($parts as $p) {
+                $used[$p['service']] = true;
+                $hasDrafts = $hasDrafts || !$p['published'];
+                $cells = [];
+                foreach (array_keys($services[$p['service']]['positions']) as $i) {
+                    if (!$posOn($p['service'], $i + 1)) {
+                        continue;
+                    }
+                    $u = ((array)$p['assign'])[$i + 1] ?? null;
+                    $cells[$i + 1] = ['name' => $u ? $name($u) : null, 'me' => $u !== null && $u === $uid, 'uid' => $u, 'color' => TeamService::slotColor($services[$p['service']], $i + 1)];
+                }
+                $byService[$p['service']] = ['cells' => $cells, 'draft' => !$p['published']];
+            }
+            $rows[] = [
+                'start' => $e['start'],
+                'date' => $s,
+                'end' => $en,
+                'week' => $week,
+                'kw' => $s->format('o-W'),
+                'kwLabel' => 'KW ' . (int)$s->format('W') . ' · ' . $s->modify('-' . ((int)$s->format('N') - 1) . ' days')->format('d.m.') . '–' . $s->modify('+' . (7 - (int)$s->format('N')) . ' days')->format('d.m.'),
+                'day' => self::WD[(int)$s->format('N')] . ' ' . $s->format('d.m.'),
+                'time' => $week ? 'ganze Woche' : $s->format('H:i'),
+                'timeFull' => $week ? 'ganze Woche' : $s->format('H:i') . '–' . $en->format('H:i'),
+                'title' => $e['title'],
+                'hol' => $week ? null : ($feiMap[$s->format('Y-m-d')] ?? null),
+                'note' => $e['note'],
+                'cancelled' => $e['cancelled'],
+                'svc' => $byService,
+            ];
+        }
+
+        // 2) Spalten: je Dienst seine Plätze (Reihenfolge wie in der App)
+        $columns = [];
+        foreach ($services as $sid => $s) {
+            if (empty($used[$sid])) {
+                continue;
+            }
+            $pos = [];
+            foreach (array_keys($s['positions']) as $i) {
+                if (!$posOn($sid, $i + 1)) {
+                    continue;
+                }
+                $pos[] = ['pos' => $i + 1, 'label' => $posLabel($s, $i + 1), 'color' => TeamService::slotColor($s, $i + 1)];
+            }
+            $columns[] = ['id' => $sid, 'name' => $s['name'], 'color' => $s['color'] ?: '#64748b', 'positions' => $pos, 'week' => ($s['period'] ?? 'event') === 'week'];
+        }
+        $colCount = array_sum(array_map(fn ($c) => count($c['positions']), $columns));
+
+        // 3a) Tabelle: nach Kalenderwoche gruppiert, Wochen-Einträge oben in der Woche
+        $weeks = [];
+        foreach ($rows as $r) {
+            $w = &$weeks[$r['kw']];
+            $w ??= ['label' => $r['kwLabel'], 'month' => self::MONTHS[(int)$r['date']->format('n')] . ' ' . $r['date']->format('Y'), 'rows' => []];
+            $w['rows'][] = $r;
+            unset($w);
+        }
+        foreach ($weeks as &$w) {
+            usort($w['rows'], fn ($a, $b) => [$b['week'], $a['start']] <=> [$a['week'], $b['start']]);
+        }
+        unset($w);
+
+        // 3b) Kalender: je Monat Wochen mit 7 Tagen
+        $calendar = [];
+        if ($layout === 'calendar') {
+            $first = (new \DateTimeImmutable($f, $tz))->modify('first day of this month');
+            $last = new \DateTimeImmutable($t, $tz);
+            for ($m = $first; $m <= $last; $m = $m->modify('first day of next month')) {
+                $mKey = $m->format('Y-m');
+                $start = $m->modify('-' . ((int)$m->format('N') - 1) . ' days');
+                $end = $m->modify('last day of this month');
+                $wk = [];
+                for ($d = $start; $d <= $end; $d = $d->modify('+7 days')) {
+                    $days = [];
+                    $weekItems = [];
+                    for ($i = 0; $i < 7; $i++) {
+                        $day = $d->modify("+$i days");
+                        $iso = $day->format('Y-m-d');
+                        $items = [];
+                        foreach ($rows as $r) {
+                            if ($r['week']) {
+                                if ($i === 0 && $r['date']->format('Y-m-d') === $iso) {
+                                    $weekItems[] = $r;
+                                }
+                            } elseif ($r['date']->format('Y-m-d') === $iso) {
+                                $items[] = $r;
+                            }
+                        }
+                        $days[] = ['n' => (int)$day->format('j'), 'out' => $day->format('Y-m') !== $mKey || $iso < $f || $iso > $t, 'items' => $items,
+                            'hol' => $feiMap[$iso] ?? null, 'fer' => $ferOf($iso)];
+                    }
+                    if (array_filter($days, fn ($x) => !$x['out']) || $weekItems) {
+                        $wk[] = ['days' => $days, 'weekItems' => $weekItems];
+                    }
+                }
+                $calendar[] = ['title' => self::MONTHS[(int)$m->format('n')] . ' ' . $m->format('Y'), 'weeks' => $wk];
+            }
+        }
+
+        // 3c) Je Person
+        $perPerson = [];
+        $personUid = [];
+        foreach ($rows as $r) {
+            if ($r['cancelled']) {
+                continue;
+            }
+            foreach ($r['svc'] as $sid => $x) {
+                foreach ($x['cells'] as $pos => $c) {
+                    if ($c['name'] === null) {
+                        continue;
+                    }
+                    $pl = $posLabel($services[$sid], $pos);
+                    $personUid[$c['name']] = $c['uid'];
+                    $perPerson[$c['name']][] = [
+                        'day' => $r['week'] ? $r['kwLabel'] : $r['day'],
+                        'time' => $r['week'] ? '' : $r['time'],
+                        'title' => $r['title'],
+                        'slot' => $services[$sid]['name'] . ($pl !== '' ? ' · ' . $pl : ''),
+                        'color' => TeamService::slotColor($services[$sid], $pos),
+                        'draft' => $x['draft'],
+                    ];
+                }
+            }
+        }
+        // Reihenfolge: Turnus-Dienste in ihrer festgelegten Reihenfolge (Dienst für Dienst), danach alphabetisch
+        $turnKey = function (?string $u) use ($services): array {
+            $k = 0;
+            foreach ($services as $sid => $s) {
+                if (($s['rhythm'] ?? '') === 'turnus' && $u !== null) {
+                    $m = $this->teams->members($sid)[$u] ?? null;
+                    if ($m && $m['turnus'] !== null) {
+                        return [$k, $m['turnus']];
+                    }
+                }
+                $k++;
+            }
+            return [PHP_INT_MAX, 0];
+        };
+        uksort($perPerson, fn ($a, $b) => ($turnKey($personUid[$a] ?? null) <=> $turnKey($personUid[$b] ?? null)) ?: strnatcasecmp($a, $b));
+
+        // 3d) Wochenübersicht: Spalten = Kalenderwochen, Zeilen = Personen, farbige Marke je Dienst
+        $matrix = null;
+        if ($layout === 'weeks') {
+            // nur Wochendienste: eine Woche = ein Einsatz (einzelne Termine passen hier nicht hinein)
+            $wkCols = array_values(array_filter($columns, fn ($c) => $c['week']));
+            $wkIds = array_flip(array_column($wkCols, 'id'));
+            // Kürzel je Dienst (eindeutig, 2–4 Zeichen)
+            $abbr = [];
+            foreach ($wkCols as $c) {
+                $base = preg_replace('/[^\p{L}\p{N}]/u', '', $c['name']) ?: 'D';
+                for ($n = 2; $n <= 4; $n++) {
+                    $k = mb_strtoupper(mb_substr($base, 0, 1)) . mb_strtolower(mb_substr($base, 1, $n - 1));
+                    if (!in_array($k, $abbr, true)) {
+                        break;
+                    }
+                }
+                $abbr[$c['id']] = $k;
+            }
+            $weekCols = [];
+            $mon = (new \DateTimeImmutable($f, $tz));
+            $mon = $mon->modify('-' . ((int)$mon->format('N') - 1) . ' days');
+            $end = new \DateTimeImmutable($t, $tz);
+            for ($d = $mon; $d <= $end; $d = $d->modify('+7 days')) {
+                $weekCols[$d->format('o-W')] = ['kw' => (int)$d->format('W'), 'from' => $d->format('d.m.'), 'month' => self::MONTHS[(int)$d->modify('+3 days')->format('n')]];
+            }
+            $people = [];
+            $usedKeys = [];
+            foreach ($wkCols as $c) {
+                foreach ($this->teams->activeMembers($c['id']) as $mu => $m) {
+                    if ($mine !== '1' || $mu === $uid) {
+                        $people[$mu] ??= ['name' => $name($mu), 'uid' => $mu, 'cells' => [], 'total' => 0];
+                    }
+                }
+            }
+            foreach ($rows as $r) {
+                if ($r['cancelled'] || !isset($weekCols[$r['kw']])) {
+                    continue;
+                }
+                foreach ($r['svc'] as $sid => $x) {
+                    if (!isset($wkIds[$sid])) {
+                        continue;
+                    }
+                    foreach ($x['cells'] as $cpos => $cell) {
+                        $mu = $cell['uid'];
+                        if ($mu === null || ($mine === '1' && $mu !== $uid)) {
+                            continue;
+                        }
+                        $people[$mu] ??= ['name' => $name($mu), 'uid' => $mu, 'cells' => [], 'total' => 0];
+                        // Marke je Dienst und Platz („To Mi“)
+                        $key = $sid . ':' . $cpos;
+                        $usedKeys[$key] = true;
+                        $slot = &$people[$mu]['cells'][$r['kw']][$key];
+                        if ($slot === null) {
+                            $slot = ['n' => 0, 'draft' => $x['draft']];
+                            $people[$mu]['total']++;
+                        }
+                        $slot['n'] = 1; // Wochendienst: zählt je Woche einmal
+                        $slot['draft'] = $slot['draft'] && $x['draft'];
+                        unset($slot);
+                    }
+                }
+            }
+            // nach Diensten gruppiert (Reihenfolge der Dienste), darin alphabetisch;
+            // wer in mehreren Wochendiensten ist, steht beim ersten
+            $order = array_flip(array_column($wkCols, 'id'));
+            foreach ($people as $mu => &$pp) {
+                $g = PHP_INT_MAX;
+                foreach ($wkCols as $c) {
+                    if (isset($this->teams->members($c['id'])[$mu])) {
+                        $g = min($g, $order[$c['id']]);
+                    }
+                }
+                foreach ($pp['cells'] as $byS) {
+                    foreach (array_keys($byS) as $key) {
+                        $g = min($g, $order[(int)$key] ?? PHP_INT_MAX);
+                    }
+                }
+                $pp['grp'] = $g === PHP_INT_MAX ? null : $wkCols[$g]['id'];
+                $pp['grpIdx'] = $g;
+            }
+            unset($pp);
+            // innerhalb eines Dienstes: bei Turnus in dessen Reihenfolge, sonst alphabetisch
+            $turnIn = function (array $pp): int {
+                $sv = $pp['grp'] !== null ? $this->teams->service($pp['grp']) : null;
+                if (!$sv || ($sv['rhythm'] ?? '') !== 'turnus') {
+                    return 0;
+                }
+                return $this->teams->members($pp['grp'])[$pp['uid']]['turnus'] ?? PHP_INT_MAX;
+            };
+            uasort($people, fn ($a, $b) => ($a['grpIdx'] <=> $b['grpIdx']) ?: ($turnIn($a) <=> $turnIn($b)) ?: strnatcasecmp($a['name'], $b['name']));
+            // Wochen je Tabelle nach Papierbreite (Wochen-Ansicht ist automatisch quer)
+            $land = $orient !== 'portrait';
+            $per = ['A5' => [6, 10], 'A4' => [10, 18], 'A3' => [18, 27]][$paper][$land ? 1 : 0];
+            $chunks = array_chunk($weekCols, $per, true);
+            // Kürzel je Platz: „To Mi“ (Mischpult), eindeutig innerhalb des Dienstes; bei einem Platz nur „To“
+            $slotInfo = [];
+            $keys = array_keys($usedKeys);
+            usort($keys, fn ($a, $b) => [$order[(int)$a] ?? 0, (int)explode(':', $a)[1]] <=> [$order[(int)$b] ?? 0, (int)explode(':', $b)[1]]);
+            foreach ($keys as $key) {
+                [$ks, $kp] = array_map('intval', explode(':', $key));
+                $sv = $services[$ks];
+                $names = array_map(fn ($n) => preg_replace('/[^\p{L}\p{N}]/u', '', (string)$n) ?: '?', $sv['positions']);
+                $pa = '';
+                if (count($names) > 1) {
+                    $me = $names[$kp - 1];
+                    $cand = $me;
+                    for ($n = 2; $n <= mb_strlen($me); $n++) {
+                        $cand = mb_substr($me, 0, $n);
+                        if (!array_filter($names, fn ($o, $j) => $j !== $kp - 1 && mb_substr($o, 0, $n) === $cand, ARRAY_FILTER_USE_BOTH)) {
+                            break;
+                        }
+                    }
+                    $pa = mb_strtoupper(mb_substr($cand, 0, 1)) . mb_substr($cand, 1);
+                }
+                $slotInfo[$key] = [
+                    'abbr' => $abbr[$ks] . ($pa !== '' ? ' ' . $pa : ''),
+                    'title' => $sv['name'] . (count($names) > 1 ? ' · ' . $sv['positions'][$kp - 1] : ''),
+                    'color' => TeamService::slotColor($sv, $kp),
+                ];
+            }
+            $matrix = ['chunks' => $chunks, 'people' => $people, 'abbr' => $abbr, 'cols' => $wkCols, 'slots' => $slotInfo];
+        }
+
+        // Ausfertigungen: eine (eigene Dienste markiert oder nicht) – oder je eingeteilter Person eine
+        $copies = [];
+        if ($each) {
+            $who = [];
+            foreach ($rows as $r) {
+                if ($r['cancelled']) {
+                    continue;
+                }
+                foreach ($r['svc'] as $x) {
+                    foreach ($x['cells'] as $c) {
+                        if ($c['uid'] !== null) {
+                            $who[$c['uid']] = $name($c['uid']);
+                        }
+                    }
+                }
+            }
+            uksort($who, fn ($a, $b) => ($turnKey($a) <=> $turnKey($b)) ?: strnatcasecmp($who[$a], $who[$b]));
+            foreach ($who as $u => $n) {
+                $copies[] = ['uid' => $u, 'label' => 'für ' . $n];
+            }
+        }
+        if (!$copies) {
+            $copies[] = ['uid' => $markOn ? $uid : null, 'label' => $mine === '1' ? $name($uid) : null];
+        }
+
+        $fmt = fn ($d) => (new \DateTimeImmutable($d, $tz))->format('d.m.Y');
+        Util::addStyle(Application::APP_ID, 'printview');
+        Util::addScript(Application::APP_ID, 'print');
+        return new TemplateResponse(Application::APP_ID, 'print', [
+            'layout' => $layout,
+            'title' => 'Dienstplan' . (($sel && count($sel) < count($allServices)) || $posSel ? ' – ' . implode(', ', array_map(fn ($id) => $allServices[$id]['name'] . (isset($posSel[$id]) ? ' (' . implode(', ', array_map(fn ($q) => $allServices[$id]['positions'][$q - 1], $posSel[$id])) . ')' : ''), $sel ?: array_keys($allServices))) : ''),
+            'posSel' => $posSel,
+            'allServices' => array_values(array_map(fn ($s) => ['id' => $s['id'], 'name' => $s['name'], 'color' => $s['color'] ?: '#64748b', 'positions' => array_values($s['positions']),
+                'posColors' => array_map(fn ($i) => TeamService::slotColor($s, $i + 1), array_keys($s['positions']))], $allServices)),
+            'sel' => $sel,
+            'holState' => $hd['stateName'],
+            'period' => $fmt($f) . ' – ' . $fmt($t),
+            'stand' => (new \DateTimeImmutable('now', $tz))->format('d.m.Y, H:i') . ' Uhr',
+            'columns' => $columns,
+            'wide' => $colCount > 4,
+            'weeks' => $weeks,
+            'calendar' => $calendar,
+            'matrix' => $matrix,
+            'paper' => $paper,
+            'orient' => $orient,
+            'perPerson' => $perPerson,
+            'personUid' => $personUid,
+            'copies' => $copies,
+            'each' => $each,
+            'mark' => $markOn,
+            'mineOn' => $mine === '1',
+            'drafts' => $hasDrafts,
+            'count' => count($rows),
+            'backUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),
+            'appUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
+        ], TemplateResponse::RENDER_AS_BASE);
+    }
+}

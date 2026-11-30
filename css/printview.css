@@ -1,0 +1,282 @@
+/* Druckansicht – drei Ansichten (Tabelle, Kalender, je Person); Bildschirm = Blatt-Vorschau, Papier = A4 */
+body:has(#dp-print) { background: #e5e7eb !important; margin: 0; }
+/* Nextcloud hält die Seite fest (fester Rahmen ohne Scrollen) – in der Druckansicht normal scrollen */
+html:has(#dp-print), body:has(#dp-print) { height: auto !important; min-height: 100% !important; overflow: auto !important; position: static !important; }
+body:has(#dp-print) #content, body:has(#dp-print) #content-vue { position: static !important; height: auto !important; min-height: 0 !important; overflow: visible !important; inset: auto !important; width: auto !important; display: block !important; }
+body:has(#dp-print) #content, body:has(#dp-print) #content-vue { padding-top: 0 !important; margin-top: 0 !important; }
+#dp-print { --ink: #111827; --muted: #4b5563; --line: #d1d5db; --soft: #f3f4f6; --accent: #2563eb;
+	width: 100%; color: var(--ink); font: 14px/1.35 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; box-sizing: border-box; padding-bottom: 32px; }
+#dp-print *, #dp-print *::before, #dp-print *::after { box-sizing: border-box; color: inherit; }
+
+/* ---------- Leiste */
+#dp-print .dp-print-bar { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+	padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); background: #fff; border-bottom: 1px solid var(--line); box-shadow: 0 1px 6px rgb(0 0 0 / .06); }
+#dp-print .dp-print-bar button { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border-radius: 10px; margin: 0;
+	font: inherit; font-weight: 600; cursor: pointer; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+#dp-print .dp-pb-seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--soft); border-radius: 12px; border: 1px solid var(--line); }
+#dp-print .dp-print-bar .dp-pb-seg button { min-height: 34px; border: 0; background: transparent; color: var(--muted); padding: 0 12px; }
+#dp-print .dp-print-bar .dp-pb-seg button.is-active { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / .15); }
+#dp-print .dp-print-bar .dp-pb-print { margin-left: auto; background: var(--accent); border-color: var(--accent); color: #fff; }
+#dp-print .dp-print-bar .dp-pb-print * { color: #fff; }
+
+#dp-print .dp-pb-paper { display: inline-flex; gap: 8px; align-items: center; }
+#dp-print .dp-pb-paper label { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted); }
+#dp-print .dp-pb-paper select { min-height: 36px; margin: 0; padding: 0 8px; border-radius: 9px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-weight: 600; }
+
+/* ---------- Blatt */
+#dp-print .dp-sheet-paper { background: #fff; max-width: 210mm; margin: 18px auto 0; padding: 14mm 12mm; box-shadow: 0 2px 14px rgb(0 0 0 / .12); overflow-x: auto; }
+#dp-print .dp-print-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; border-bottom: 2px solid var(--ink); padding-bottom: 6px; margin-bottom: 10px; }
+#dp-print h1 { font-size: 20px; margin: 0; font-weight: 750; }
+#dp-print .dp-meta { color: var(--muted); font-size: 12px; }
+#dp-print .dp-draft-note { font-style: italic; }
+#dp-print .dp-print-empty { padding: 16px 0; }
+#dp-print table { border-collapse: collapse; }
+#dp-print th, #dp-print td { text-align: left; vertical-align: top; font-weight: inherit; }
+#dp-print .draft { font-style: italic; color: #6b7280; }
+#dp-print .me { font-weight: 750; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 2px; }
+#dp-print .open { color: #b45309; font-style: italic; }
+#dp-print .flag { font-style: normal; font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 5px; background: var(--soft); margin-left: 4px; }
+
+/* ---------- Tabelle */
+#dp-print .dp-grid { width: 100%; font-size: 13px; }
+#dp-print .dp-grid thead th { font-size: 11.5px; font-weight: 700; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#dp-print .dp-grid th.c-svc { color: var(--ink); font-size: 12.5px; border-top: 4px solid var(--svc); border-left: 2px solid #fff; background: color-mix(in srgb, var(--svc) 10%, #fff); }
+#dp-print .dp-grid th.c-pos { font-weight: 600; }
+#dp-print .dp-grid th.c-pos[style] { border-top: 3px solid var(--pc); }
+/* Farbe je Platz: farbige Linie unter dem Namen */
+#dp-print .pc { border-bottom: 2px solid var(--pc); }
+#dp-print .dp-cal-legend span.pc { border-left: 0; padding-left: 0; }
+#dp-print .dp-grid td { padding: 4px 8px; border-bottom: 1px solid #e5e7eb; }
+#dp-print .dp-grid .c-day { width: 1%; white-space: nowrap; }
+#dp-print .dp-grid .c-day .t { color: var(--muted); font-size: 12px; margin-left: 4px; }
+#dp-print .dp-grid .c-title { min-width: 9em; }
+#dp-print .dp-grid .c-title .note { display: block; color: var(--muted); font-size: 11.5px; }
+#dp-print .dp-grid .c-pos.first { border-left: 1px solid var(--line); }
+#dp-print .dp-grid td.na { background: repeating-linear-gradient(135deg, transparent 0 4px, #f3f4f6 4px 6px); }
+#dp-print .dp-grid tr.r-month th { font-size: 15px; font-weight: 750; color: var(--ink); padding: 14px 0 4px; border-bottom: 1.5px solid var(--ink); }
+#dp-print .dp-grid tbody.wk tr.r-ev:first-of-type td, #dp-print .dp-grid tbody.wk tr.r-month + tr td { border-top: 1.5px solid #9ca3af; }
+#dp-print .dp-grid tr.is-week td { background: #f8fafc; }
+#dp-print .dp-grid tr.is-week .kw { font-weight: 700; font-size: 12px; }
+#dp-print .dp-grid tr.is-cancelled td { color: #9ca3af; text-decoration: line-through; }
+
+/* ---------- Kalender */
+#dp-print .dp-cal-month + .dp-cal-month { margin-top: 18px; }
+#dp-print .dp-cal-month h2 { font-size: 17px; margin: 0 0 6px; font-weight: 750; }
+#dp-print .dp-calgrid { width: 100%; table-layout: fixed; font-size: 11.5px; }
+#dp-print .dp-calgrid thead th { text-align: center; font-size: 11px; color: var(--muted); padding: 2px; }
+#dp-print .dp-calgrid td { border: 1px solid var(--line); padding: 3px 4px; height: 24mm; }
+#dp-print .dp-calgrid td.out { background: var(--soft); }
+#dp-print .dp-calgrid td.out .n { color: #9ca3af; }
+#dp-print .dp-calgrid .n { font-weight: 700; font-size: 12px; }
+#dp-print .dp-calgrid .it { margin-top: 3px; }
+#dp-print .dp-calgrid .it-h { font-weight: 650; overflow-wrap: anywhere; }
+#dp-print .dp-calgrid .it-h .t { color: var(--muted); font-weight: 500; }
+#dp-print .dp-calgrid .ln { border-left: 3px solid var(--svc); padding-left: 4px; margin: 1px 0; overflow-wrap: anywhere; }
+#dp-print .dp-calgrid .ln span + span::before { content: ' / '; color: #9ca3af; font-weight: 400; text-decoration: none; }
+#dp-print .dp-calgrid tr.r-week td { height: auto; background: #f8fafc; padding: 3px 6px; border-bottom: 0; }
+#dp-print .dp-calgrid tr.r-week .wk-t { font-weight: 700; margin-right: 8px; }
+#dp-print .dp-calgrid tr.r-week .ln { display: inline-block; margin-right: 12px; }
+#dp-print .dp-calgrid .is-cancelled { text-decoration: line-through; color: #9ca3af; }
+#dp-print .dp-cal-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+#dp-print .dp-cal-legend span { border-left: 3px solid var(--svc); padding-left: 5px; }
+
+/* ---------- Wochenübersicht (Namen × Kalenderwochen) */
+#dp-print .dp-weeks + .dp-weeks { margin-top: 16px; }
+#dp-print .dp-wgrid { width: 100%; table-layout: fixed; font-size: 12px; }
+#dp-print .dp-wgrid th, #dp-print .dp-wgrid td { border: 1px solid var(--line); padding: 0; text-align: center; vertical-align: middle; }
+#dp-print .dp-wgrid .c-name { width: 9.5em; text-align: left; padding: 3px 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#dp-print .dp-wgrid .c-sum { width: 2.6em; font-weight: 700; color: var(--muted); }
+#dp-print .dp-wgrid thead th { background: var(--soft); font-size: 10.5px; color: var(--muted); }
+#dp-print .dp-wgrid .h-month th { color: var(--ink); font-weight: 700; font-size: 11px; padding: 2px 4px; }
+#dp-print .dp-wgrid .h-month th.c-name, #dp-print .dp-wgrid .h-month th.c-sum { background: transparent; border-color: transparent; border-bottom-color: var(--line); }
+#dp-print .dp-wgrid .h-kw th.c-w { padding: 2px 0; line-height: 1.15; }
+#dp-print .dp-wgrid .h-kw th.c-w b { display: block; color: var(--ink); font-size: 10.5px; }
+#dp-print .dp-wgrid .h-kw th.c-w span { font-size: 9px; font-weight: 400; }
+#dp-print .dp-wgrid tbody td.c-w { height: 26px; }
+#dp-print .dp-wgrid tbody td.c-w.one { background: color-mix(in srgb, var(--svc) 22%, #fff); }
+#dp-print .dp-wgrid tbody tr:nth-child(even) th.c-name { background: #fafafa; }
+#dp-print .dp-wgrid tr.is-me th.c-name { text-decoration: underline; }
+#dp-print .dp-wgrid .mk { display: inline-block; min-width: 2.2em; margin: 1px; padding: 1px 3px; border-radius: 4px; background: var(--svc); color: #fff; font-weight: 700; font-size: 10.5px; line-height: 1.35; }
+#dp-print .dp-wgrid .mk small { font-size: 8.5px; margin-left: 1px; vertical-align: super; }
+#dp-print .dp-wgrid .mk.draft { background: #fff; color: var(--svc); border: 1.5px dashed var(--svc); padding: 0 2px; font-style: italic; }
+#dp-print .dp-w-legend .lg i { display: inline-block; font-style: normal; font-weight: 700; color: #fff; background: var(--svc); border-radius: 4px; padding: 0 4px; font-size: 10px; }
+#dp-print .dp-w-legend span.lg { border-left: 0; padding-left: 0; }
+#dp-print .dp-w-legend .lg-n { border: 0; padding: 0; margin-left: auto; }
+
+/* ---------- Je Person */
+#dp-print .dp-persons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10mm; align-items: start; }
+#dp-print .dp-person { break-inside: avoid; margin: 0 0 12px; }
+#dp-print .dp-person h2 { font-size: 15px; margin: 0 0 3px; font-weight: 750; border-bottom: 1.5px solid var(--ink); padding-bottom: 2px; }
+#dp-print .dp-person .count { font-size: 12px; font-weight: 600; color: var(--muted); }
+#dp-print .dp-person table { width: 100%; font-size: 12px; table-layout: fixed; }
+#dp-print .dp-person td { padding: 2px 6px 2px 0; border-bottom: 1px solid #eef0f3; overflow-wrap: anywhere; }
+#dp-print .dp-person td.d { width: 42%; font-weight: 600; }
+#dp-print .dp-person td.d .t { color: var(--muted); font-weight: 400; }
+#dp-print .dp-person .s { border-left: 3px solid var(--svc); padding-left: 5px; font-weight: 600; }
+#dp-print .dp-person .ti { color: var(--muted); }
+
+/* ---------- schmale Bildschirme */
+@media screen and (max-width: 700px) {
+	#dp-print .dp-print-bar { padding-left: 10px; padding-right: 10px; gap: 8px; }
+	#dp-print .dp-pb-back span, #dp-print .dp-pb-print span { display: none; }
+	#dp-print .dp-pb-seg { order: 3; width: 100%; }
+	#dp-print .dp-pb-paper { order: 4; width: 100%; justify-content: space-between; }
+	#dp-print .dp-print-bar .dp-pb-seg button { flex: 1; justify-content: center; }
+	#dp-print .dp-sheet-paper { margin: 10px 8px 0; padding: 14px 12px; }
+	#dp-print .dp-persons { grid-template-columns: minmax(0, 1fr); }
+	#dp-print .dp-calgrid { min-width: 640px; }
+	#dp-print .dp-wgrid { min-width: 720px; }
+}
+
+/* ---------- Papier */
+/* Papiergröße und Ausrichtung kommen nur aus der Vorlage (sonst kann diese Regel „quer“ überstimmen) */
+@page { margin: 10mm; }
+@media print {
+	body:has(#dp-print) { background: #fff !important; padding: 0 !important; margin: 0 !important; }
+	body:has(#dp-print) footer, body:has(#dp-print) hr { display: none !important; }
+	html:has(#dp-print), body:has(#dp-print), body:has(#dp-print) #content { position: static !important; display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; margin: 0 !important; width: auto !important; inset: auto !important; }
+	#dp-print { padding: 0; font-size: 10pt; }
+	#dp-print.paper-a5 { zoom: .8; }
+	#dp-print.paper-a3 { zoom: 1.25; }
+	#dp-print .dp-print-bar { display: none !important; }
+	#dp-print .dp-sheet-paper { max-width: none; margin: 0; padding: 0; box-shadow: none; overflow: visible; }
+	#dp-print * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+	#dp-print .dp-grid { font-size: 9.5pt; }
+	#dp-print .dp-grid thead { display: table-header-group; }
+	#dp-print .dp-grid tbody.wk { break-inside: avoid; }
+	#dp-print .dp-grid tr { break-inside: avoid; }
+	#dp-print .dp-cal-month { break-after: page; }
+	#dp-print .dp-cal-month:last-child { break-after: auto; }
+	#dp-print .dp-cal-month + .dp-cal-month { margin-top: 0; }
+	#dp-print .dp-calgrid td { height: 22mm; }
+	#dp-print .dp-calgrid tr { break-inside: avoid; }
+	#dp-print .dp-weeks { break-inside: avoid; }
+	#dp-print .dp-wgrid tr { break-inside: avoid; }
+	#dp-print .dp-wgrid thead { display: table-header-group; }
+}
+
+/* 0.9.24: mehrere Dienste in einer Woche – Marken umbrechen statt überlappen */
+#dp-print .dp-wgrid tbody td.c-w { white-space: normal; line-height: 1; padding: 1px; }
+#dp-print .dp-wgrid tbody td.c-w:not(.one) .mk { min-width: 0; padding: 1px 2px; margin: 1px 0; }
+/* 0.9.31: Kalender-Druck – Namen umbrechen statt über den Rand laufen, leere Wochentage schmal */
+#dp-print .dp-calgrid td, #dp-print .dp-calgrid .it, #dp-print .dp-calgrid .ln { white-space: normal; }
+#dp-print .dp-calgrid td { vertical-align: top; overflow: hidden; }
+#dp-print .dp-calgrid .ln { overflow-wrap: normal; word-break: normal; line-height: 1.3; }
+#dp-print .dp-calgrid .ln span { display: inline-block; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+#dp-print .dp-calgrid .ln span + span::before { content: none; }
+#dp-print .dp-calgrid .ln span:not(:last-child)::after { content: '\00a0/'; color: #9ca3af; font-weight: 400; margin-right: .3em; }
+#dp-print .dp-calgrid .ln span.open { color: #d97706; font-style: italic; }
+#dp-print .dp-calgrid .it-h { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#dp-print .dp-calgrid tr.r-week .ln span { display: inline; }
+#dp-print .dp-calgrid tr.r-days.is-empty td { height: 9mm; }
+@media print { #dp-print .dp-calgrid tr.r-days.is-empty td { height: 8mm; } }
+
+/* 0.9.36: Dienste wählen, Feiertage/Ferien, quer */
+#dp-print .dp-pb-svcs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+#dp-print .dp-pb-svcs > span { color: #6b7280; margin-right: 2px; }
+#dp-print .dp-pb-svcs label { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; color: #374151; }
+#dp-print .dp-pb-svcs label.is-on { border-color: var(--svc); background: color-mix(in srgb, var(--svc) 12%, #fff); color: #111827; font-weight: 600; }
+#dp-print .dp-pb-svcs input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+#dp-print .dp-pb-svcs i { width: 10px; height: 10px; border-radius: 50%; background: var(--svc); opacity: .35; }
+#dp-print .dp-pb-svcs label.is-on i { opacity: 1; }
+#dp-print .dp-grid .c-day .hol { display: block; font-size: 9.5px; font-weight: 600; color: #dc2626; }
+#dp-print .dp-calgrid td.is-hol { background: #fef2f2; }
+#dp-print .dp-calgrid .n .hol { font-weight: 600; font-size: 9.5px; color: #dc2626; margin-left: 4px; }
+#dp-print .dp-calgrid td.is-fer { box-shadow: inset 0 3px 0 #2dd4bf; }
+#dp-print .dp-cal-legend .lg-hol::before { content: ''; display: inline-block; width: 10px; height: 10px; background: #fef2f2; border: 1px solid #fca5a5; margin-right: 4px; vertical-align: -1px; }
+#dp-print .dp-cal-legend .lg-fer::before { content: ''; display: inline-block; width: 12px; height: 3px; background: #2dd4bf; margin-right: 4px; vertical-align: 2px; }
+#dp-print .dp-cal-legend .lg-hol, #dp-print .dp-cal-legend .lg-fer { border-left: 0; padding-left: 0; }
+@media print { #dp-print .dp-pb-svcs { display: none !important; } }
+/* 0.9.37: Je Person – etwas Abstand zum Rand */
+#dp-print.is-people .dp-persons { gap: 0 12mm; }
+#dp-print.is-people .dp-person td:last-child { padding-right: 2px; }
+@media print { #dp-print.is-people .dp-sheet-paper { padding: 0 2mm; } }
+/* 0.9.38: Je Person – Zeilen brechen um statt in die Nachbarspalte zu laufen */
+#dp-print .dp-person td { white-space: normal; overflow: hidden; vertical-align: top; }
+#dp-print .dp-person td.d { width: 31%; white-space: nowrap; padding-right: 8px; }
+#dp-print .dp-person td.w { line-height: 1.25; }
+#dp-print .dp-person .s { display: block; white-space: normal; }
+#dp-print .dp-person .ti { display: block; font-size: 11px; padding-left: 8px; }
+/* 0.9.39: Wochen – Personen nach Diensten gruppiert */
+#dp-print .dp-wgrid tr.r-grp th { text-align: left; padding: 5px 6px 3px; font-size: 11px; font-weight: 750; letter-spacing: .02em; text-transform: uppercase;
+	background: color-mix(in srgb, var(--svc) 14%, #fff); border-left: 4px solid var(--svc); color: var(--ink); }
+@media print { #dp-print .dp-wgrid tr.r-grp { break-after: avoid; } }
+/* 0.9.40: Druck-Seitenumbrüche – Kopf auf jeder Seite, Zeilen nie trennen.
+   Die Regeln stehen doppelt: in @media print (Rückfall) und mit .is-printing (print.js setzt die Klasse
+   vor dem Drucken, misst die Zeilen und teilt die Tabelle in Seiten mit eigenem Kopf – auch für Safari). */
+#dp-print .dp-grid tr.h-title { display: none; }
+#dp-print .dp-grid td.c-day .dc { display: block; }
+#dp-print .dp-grid td.c-day .hol { display: block; white-space: nowrap; }
+#dp-print .dp-grid tr.h-title .ts { float: right; font-weight: 400; color: var(--muted); font-size: .9em; padding-top: .2em; }
+#dp-print .dp-grid tr.h-title .tt { font-size: 1.15em; font-weight: 750; }
+#dp-print .dp-grid tr.h-title th { padding: 0 0 4px; border-bottom: 1.5px solid var(--ink); color: var(--ink); white-space: nowrap; }
+#dp-print .dp-grid.dp-pg { break-before: page; page-break-before: always; }
+/* Messen im Bildschirm-Modus mit Druckmaßen */
+#dp-print.is-printing { padding: 0; font-size: 10pt; zoom: 1 !important; }
+#dp-print.is-printing .dp-sheet-paper { width: var(--dp-cw); max-width: none !important; margin: 0; padding: 0; box-shadow: none; overflow: visible; zoom: 1 !important; }
+#dp-print.is-printing .dp-print-head.has-thead { display: none; }
+#dp-print.is-printing .dp-grid { font-size: 9.5pt; }
+#dp-print.is-printing.paper-a5 .dp-grid { font-size: 7.6pt; }
+#dp-print.is-printing.paper-a3 .dp-grid { font-size: 11.5pt; }
+#dp-print.is-printing .dp-grid thead th { font-size: .85em; }
+#dp-print.is-printing .dp-grid th.c-svc { font-size: .95em; }
+#dp-print.is-printing .dp-grid tr.r-month th { font-size: 1.2em; }
+#dp-print.is-printing .dp-grid tr.h-title { display: table-row; }
+#dp-print.is-printing .dp-grid td.na { background: #eceef1; }
+#dp-print.is-printing .dp-grid .c-day .t { font-size: .9em; }
+#dp-print.is-printing .dp-grid tr.is-week .kw { font-size: .95em; }
+#dp-print.is-printing .dp-grid .c-title .note { font-size: .88em; }
+#dp-print.is-printing .dp-grid td.c-day .hol { font-size: .8em; }
+#dp-print.is-printing .dp-grid .flag { font-size: .85em; }
+@media print {
+	/* Bildschirm-Verkleinerung (print.js) nie im Druck; kein zoom um die Tabelle */
+	#dp-print .dp-sheet-paper { zoom: 1 !important; overflow: visible !important; }
+	#dp-print.is-table { zoom: 1 !important; }
+	#dp-print.is-table.paper-a5 .dp-grid { font-size: 7.6pt; }
+	#dp-print.is-table.paper-a3 .dp-grid { font-size: 11.5pt; }
+	#dp-print .dp-grid thead th { font-size: .85em; }
+	#dp-print .dp-grid th.c-svc { font-size: .95em; }
+	#dp-print .dp-grid tr.r-month th { font-size: 1.2em; }
+	/* h1 einmal → im Druck ersetzt durch die Titelzeile im Tabellenkopf (wiederholt sich auf jeder Seite) */
+	#dp-print .dp-print-head.has-thead { display: none; }
+	#dp-print .dp-grid tr.h-title { display: table-row; }
+	#dp-print .dp-grid thead { display: table-header-group; break-inside: avoid; }
+	/* Eine Zeile (Datum + Feiertag + Namen) nie trennen */
+	#dp-print .dp-grid tr, #dp-print .dp-grid td, #dp-print .dp-grid th, #dp-print .dp-grid td .dc { break-inside: avoid; page-break-inside: avoid; }
+	/* Monatszeile nie allein am Seitenende */
+	#dp-print .dp-grid tr.r-month { break-after: avoid; page-break-after: avoid; }
+	/* Woche zusammenhalten, aber nur kurze Wochen (sonst große Lücken) */
+	#dp-print .dp-grid tbody.wk { break-inside: avoid; page-break-inside: avoid; }
+	#dp-print .dp-grid tbody.wk.wk-long { break-inside: auto; page-break-inside: auto; }
+	/* Schraffur „nicht gebraucht“ als Fläche – der Verlauf machte PDFs extrem groß und langsam */
+	#dp-print .dp-grid td.na { background: #eceef1; }
+	#dp-print .dp-grid .c-day .t { font-size: .9em; }
+	#dp-print .dp-grid tr.is-week .kw { font-size: .95em; }
+	#dp-print .dp-grid .c-title .note { font-size: .88em; }
+	#dp-print .dp-grid td.c-day .hol { font-size: .8em; }
+	#dp-print .dp-grid .flag { font-size: .85em; }
+}
+/* Kalender: Monatsname im Tabellenkopf (wiederholt sich, wenn ein Monat über zwei Seiten geht); Legende nie allein */
+#dp-print .dp-calgrid thead tr.h-title th { text-align: left; padding: 0 0 6px; color: var(--ink); }
+@media print {
+	#dp-print .dp-calgrid thead { display: table-header-group; }
+	#dp-print .dp-calgrid tr.r-week { break-after: avoid; page-break-after: avoid; }
+	#dp-print .dp-cal-legend { break-before: avoid; page-break-before: avoid; break-inside: avoid; page-break-inside: avoid; }
+	#dp-print .dp-wgrid tr, #dp-print .dp-calgrid tr, #dp-print .dp-person tr { page-break-inside: avoid; }
+	#dp-print .dp-person { page-break-inside: avoid; }
+}
+/* Je Person: KW-Angaben umbrechen statt abschneiden */
+#dp-print .dp-person td.d { white-space: normal; }
+#dp-print .dp-person td.d .t { white-space: nowrap; }
+
+/* 0.9.45: eigene Dienste markieren (Textmarker, wird mitgedruckt) und Ausfertigung je Person */
+#dp-print .me { background: #fde68a; color: #111827; text-decoration: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+#dp-print span.me { padding: 0 3px; border-radius: 3px; }
+#dp-print .dp-wgrid tr.is-me th.c-name { background: #fde68a; text-decoration: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+#dp-print .dp-pb-opts { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; color: #374151; }
+#dp-print .dp-pb-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+#dp-print .dp-pb-opts input:disabled + * , #dp-print .dp-pb-opts label:has(input:disabled) { opacity: .5; cursor: default; }
+@media print {
+	#dp-print .dp-pb-opts { display: none !important; }
+	#dp-print .dp-sheet-paper + .dp-sheet-paper { break-before: page; page-break-before: always; }
+}

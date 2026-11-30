@@ -1,0 +1,2652 @@
+/* Dienstplan – Oberfläche (Nextcloud-Seite und installierte App) */
+(function () {
+	'use strict'
+
+	const root = document.getElementById('dienstplan')
+	if (!root || root.dataset.started) return
+	root.dataset.started = '1'
+	const P = JSON.parse(root.dataset.boot || '{}')
+	const STORE_KEY = 'dienstplan:bundle:' + (P.uid || 'x')
+	const UI_KEY = 'dienstplan:ui'
+
+	// Auf der Nextcloud-Seite hängt Nextcloud sein eigenes Manifest an (minimal-ui, Start = Nextcloud-Seite).
+	// Damit installiert Chrome eine App MIT Browserleiste → durch unser Manifest ersetzen.
+	if (!P.standalone && P.manifestUrl) {
+		document.querySelectorAll('link[rel="manifest"]').forEach((l) => l.remove())
+		const ml = document.createElement('link')
+		ml.rel = 'manifest'
+		ml.href = P.manifestUrl
+		document.head.appendChild(ml)
+	}
+
+	// installierte App (auch ältere Installation mit Leiste), aber über die Nextcloud-Seite geöffnet → eigene Seite nutzen
+	if (!P.standalone && window.matchMedia && ['standalone', 'minimal-ui', 'fullscreen'].some((m) => window.matchMedia('(display-mode: ' + m + ')').matches)) {
+		window.location.replace(P.appUrl)
+		return
+	}
+
+	// ------------------------------------------------------------ Grundlagen
+	const WD = ['', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+	const WDL = ['', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']
+	const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
+	const NTH = { 1: '1.', 2: '2.', 3: '3.', 4: '4.', 5: '5.', '-1': 'letzten' }
+	const SERIES_COLORS = ['#2563eb', '#16a34a', '#db2777', '#d97706', '#0891b2', '#7c3aed', '#dc2626', '#4d7c0f']
+	const STATUS = { open: 'offen', done: 'erledigt', declined: 'abgelehnt', cancelled: 'zurückgezogen', void: 'hinfällig' }
+	const REMINDERS = [[30, '30 Minuten'], [60, '1 Stunde'], [120, '2 Stunden'], [180, '3 Stunden'], [720, '12 Stunden'], [1440, '1 Tag'], [2880, '2 Tage'], [10080, '1 Woche']]
+
+	let B = null // Datenpaket vom Server (offline gespeichert)
+	let online = navigator.onLine
+	let authProblem = false
+	const ui = Object.assign({ tab: 'cal', month: null, sel: null, listFilter: 'all', moreTab: 'plan', mine: false, svcs: [], svcEdit: null, foldAll: true, nameFull: false }, load(UI_KEY) || {})
+	ui.calView = 'month' // Kalender öffnet immer in der Monatsansicht
+	// alte Einstellung (ein Dienst) übernehmen
+	if (!Array.isArray(ui.svcs)) ui.svcs = []
+	if (ui.svc !== undefined) { if (ui.svc !== 'all' && !ui.svcs.length) ui.svcs = [+ui.svc]; delete ui.svc }
+	const extraEvents = {} // nachgeladene Monate außerhalb des Offline-Zeitraums
+	let installPrompt = null
+	const INSTALL_KEY = 'dienstplan:install'
+	const isStandalone = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true
+	const installState = () => load(INSTALL_KEY) || {}
+
+	function load(k) { try { return JSON.parse(localStorage.getItem(k)) } catch (e) { return null } }
+	function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) { /* voll / gesperrt */ } }
+	const saveUi = () => save(UI_KEY, { tab: ui.tab, listFilter: ui.listFilter, moreTab: ui.moreTab, mine: ui.mine, svcs: ui.svcs, svcEdit: ui.svcEdit, foldAll: ui.foldAll, nameFull: ui.nameFull })
+
+	// replaceChildren ohne „null“-Text
+	const KEEP = (x) => x !== null && x !== undefined && x !== false
+	if (!Element.prototype.dpFill) Element.prototype.dpFill = function (...kids) { this.replaceChildren(...kids.flat(Infinity).filter(KEEP)) }
+
+	function h(tag, attrs, ...kids) {
+		const el = document.createElement(tag)
+		for (const [k, v] of Object.entries(attrs || {})) {
+			if (v === undefined || v === null || v === false) continue
+			if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+			else if (k === 'class') el.className = v
+			else if (k === 'value') el.value = v
+			else if (k === 'checked') el.checked = !!v
+			else if (k === 'style' && typeof v === 'object') { for (const [sk, sv] of Object.entries(v)) { if (sk.startsWith('--')) el.style.setProperty(sk, sv); else el.style[sk] = sv } }
+			else el.setAttribute(k, v === true ? '' : v)
+		}
+		for (const kid of kids.flat(Infinity)) {
+			if (kid === null || kid === undefined || kid === false) continue
+			el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)))
+		}
+		return el
+	}
+	const svg = (d, size = 22) => {
+		const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+		s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', size); s.setAttribute('height', size); s.setAttribute('aria-hidden', 'true')
+		const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'currentColor')
+		s.append(p); return s
+	}
+	const ICON = {
+		cal: 'M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10zm2 2v2h2v-2H7zm4 0v2h2v-2h-2zm4 0v2h2v-2h-2zm-8 4v2h2v-2H7zm4 0v2h2v-2h-2z',
+		logo: 'M7 2h2v2h6V2h2v2h2a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2V2zM5 9v10h14V9H5zm5.6 8.2-3.3-3.3 1.4-1.4 1.9 1.9 4.6-4.6 1.4 1.4-6 6z',
+		list: 'M3 5h2v2H3V5zm4 0h14v2H7V5zM3 11h2v2H3v-2zm4 0h14v2H7v-2zm-4 6h2v2H3v-2zm4 0h14v2H7v-2z',
+		me: 'M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-4.4 0-9 2.2-9 5v3h18v-3c0-2.8-4.6-5-9-5z',
+		req: 'M7 7h10l-3-3 1.4-1.4L21.8 9l-6.4 6.4L14 14l3-3H7V7zm10 10H7l3 3-1.4 1.4L2.2 15l6.4-6.4L10 10l-3 3h10v4z',
+		more: 'M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h16v2H4v-2z',
+		left: 'M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z',
+		right: 'M8.6 16.6 10 18l6-6-6-6-1.4 1.4 4.6 4.6z',
+		sync: 'M12 4V1L8 5l4 4V6a6 6 0 0 1 6 6 6 6 0 0 1-.7 2.8l1.5 1.5A8 8 0 0 0 20 12a8 8 0 0 0-8-8zm-6 8a6 6 0 0 1 .7-2.8L5.2 7.7A8 8 0 0 0 4 12a8 8 0 0 0 8 8v3l4-4-4-4v3a6 6 0 0 1-6-6z',
+		close: 'M18.3 5.7 16.9 4.3 12 9.2 7.1 4.3 5.7 5.7 10.6 10.6 5.7 15.5l1.4 1.4 4.9-4.9 4.9 4.9 1.4-1.4-4.9-4.9z',
+		install: 'M12 3a1 1 0 0 1 1 1v8.6l2.3-2.3 1.4 1.4L12 16.4l-4.7-4.7 1.4-1.4 2.3 2.3V4a1 1 0 0 1 1-1zM5 18h14v2H5z',
+		offline: 'M23.6 7A16.7 16.7 0 0 0 12 3a16 16 0 0 0-4.6.7l2 2A13 13 0 0 1 21 9.6zM3.3 2 2 3.3l2.6 2.6A16.6 16.6 0 0 0 .4 7L12 21.5l3.9-4.9 4.7 4.7 1.3-1.3z',
+	}
+
+	// ------------------------------------------------------------ Zeit & Format
+	const tz = () => (B && B.state.timezone) || 'Europe/Berlin'
+	const parts = (ts) => {
+		const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz(), year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' })
+		const o = {}; for (const p of f.formatToParts(new Date(ts * 1000))) o[p.type] = p.value
+		const wd = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }[o.weekday]
+		return { iso: `${o.year}-${o.month}-${o.day}`, y: +o.year, m: +o.month, d: +o.day, time: `${o.hour === '24' ? '00' : o.hour}:${o.minute}`, wd }
+	}
+	const todayIso = () => parts(Date.now() / 1000).iso
+	const fmtDay = (ts) => { const p = parts(ts); return `${WD[p.wd]}. ${String(p.d).padStart(2, '0')}.${String(p.m).padStart(2, '0')}.` }
+	const fmtDayLong = (ts) => { const p = parts(ts); return `${WDL[p.wd]}, ${p.d}. ${MONTHS[p.m - 1]} ${p.y}` }
+	const fmtTime = (ts) => parts(ts).time
+	const fmtIso = (iso) => iso ? iso.split('-').reverse().join('.') : ''
+	const isoAdd = (iso, days) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10) }
+	const isoAddMonths = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10) }
+	/** „Woche Mo. 09.11.–So. 15.11.“ */
+	const fmtWeek = (ev) => `Woche ${fmtDay(ev.start)}–${fmtDay(ev.end - 3600)}`
+	const fmtWhen = (ev, withDay = true) => ev.allweek ? fmtWeek(ev) : (withDay ? fmtDay(ev.start) + ' ' : '') + `${fmtTime(ev.start)}–${fmtTime(ev.end)}`
+	function relDays(ts) {
+		const a = new Date(todayIso() + 'T12:00:00Z'), b = new Date(parts(ts).iso + 'T12:00:00Z')
+		const n = Math.round((b - a) / 86400000)
+		if (n === 0) return 'heute'
+		if (n === 1) return 'morgen'
+		if (n === 2) return 'übermorgen'
+		return n > 0 ? `in ${n} Tagen` : `vor ${-n} Tagen`
+	}
+
+	// ------------------------------------------------------------ Daten
+	const S = () => B.state
+	const isManager = () => !!(B && B.state.isManager)
+	const isLead = () => !!(B && B.state.isLead)
+	const me = () => P.uid
+	const services = () => (B ? B.state.services : [])
+	const svcById = (id) => services().find((s) => s.id === +id)
+	const canSvc = (id) => !!(svcById(id) || {}).canManage
+	const managedSvcs = () => services().filter((s) => s.canManage)
+	const isWeekSvc = (id) => (svcById(id) || {}).period === 'week'
+	const svcColor = (id) => (svcById(id) || {}).color || SERIES_COLORS[(+id - 1 + SERIES_COLORS.length * 10) % SERIES_COLORS.length]
+	/** Farbe eines Platzes: eigene Farbe oder aus der Dienstfarbe abgeleitet (wie TeamService::slotColor) */
+	const HUE_STEPS = [0, 40, -40, 80, -80, 120, -120, 180]
+	function shiftHue(hex, deg) {
+		const r = parseInt(hex.slice(1, 3), 16) / 255, g = parseInt(hex.slice(3, 5), 16) / 255, b = parseInt(hex.slice(5, 7), 16) / 255
+		const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn
+		let hh = 0, sa = 0
+		if (d > 0) {
+			sa = d / (1 - Math.abs(2 * l - 1))
+			hh = (mx === r ? (((g - b) / d) % 6 + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60
+		}
+		if (sa < 0.15) sa = 0.35
+		hh = ((hh + deg) % 360 + 360) % 360
+		const c = (1 - Math.abs(2 * l - 1)) * sa, x = c * (1 - Math.abs((hh / 60) % 2 - 1)), m = l - c / 2
+		const [r1, g1, b1] = hh < 60 ? [c, x, 0] : hh < 120 ? [x, c, 0] : hh < 180 ? [0, c, x] : hh < 240 ? [0, x, c] : hh < 300 ? [x, 0, c] : [c, 0, x]
+		return '#' + [r1, g1, b1].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('')
+	}
+	const autoSlotColor = (base, p) => (p <= 1 || !/^#[0-9a-f]{6}$/i.test(base) ? base : shiftHue(base, HUE_STEPS[Math.min(7, p - 1)]))
+	const slotColor = (sid, p) => { const s = svcById(sid); return (s && (s.posColors || [])[p - 1]) || autoSlotColor(svcColor(sid), p) }
+	const posName = (sid, p) => { const s = svcById(sid); return s ? (s.positions[p - 1] || 'Platz ' + p) : 'Platz ' + p }
+	/** „Technik · Ton“ bzw. nur „Klavier“, wenn der Dienst nur einen gleichnamigen Platz hat */
+	function slotLabel(sid, p) {
+		const s = svcById(sid)
+		if (!s) return 'Dienst'
+		const n = posName(sid, p)
+		return s.positions.length === 1 && n.toLowerCase() === s.name.toLowerCase() ? s.name : `${s.name} · ${n}`
+	}
+	const nameOf = (uid) => (B && B.state.people && B.state.people[uid]) || uid
+	/**
+	 * Kurzform eines Namens für die zugeklappte Liste: Initialen („Johann Wiebe“ → „JW“).
+	 * Haben zwei Personen dieselben Initialen, wird es länger („JoW“, dann „Johann W.“).
+	 */
+	let shortCache = { src: null, map: {} }
+	function shortName(uid) {
+		const people = (B && B.state.people) || {}
+		if (shortCache.src !== people) {
+			const words = (n) => String(n).replace(/\(.*?\)/g, ' ').trim().split(/\s+/).filter(Boolean)
+			const forms = (n) => {
+				const w = words(n)
+				if (!w.length) return [String(n)]
+				if (w.length === 1) return [w[0].slice(0, 2), w[0]]
+				const f = w[0], l = w[w.length - 1]
+				return [(f[0] + l[0]).toUpperCase(), f.slice(0, 2) + l[0].toUpperCase(), `${f} ${l[0]}.`, w.join(' ')]
+			}
+			const all = Object.entries(people).map(([u, n]) => ({ u, f: forms(n) }))
+			const map = {}
+			for (const x of all) {
+				let k = 0
+				while (k < x.f.length - 1 && all.some((y) => y.u !== x.u && y.f[Math.min(k, y.f.length - 1)] === x.f[k])) k++
+				map[x.u] = x.f[k]
+			}
+			shortCache = { src: people, map }
+		}
+		return shortCache.map[uid] || nameOf(uid)
+	}
+	/** Kürzel für Dienst und Platz, z. B. „To“ und „Mi“ (Mischpult) – eindeutig innerhalb des Dienstes */
+	const svcAbbr = (id) => ((svcById(id) || {}).name || '?').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2)
+	function posAbbrs(id) {
+		const names = ((svcById(id) || {}).positions || []).map((n) => String(n).replace(/[^\p{L}\p{N}]/gu, '') || '?')
+		return names.map((n, i) => {
+			for (let k = 2; k <= n.length; k++) {
+				const a = n.slice(0, k)
+				if (!names.some((o, j) => j !== i && o.slice(0, k) === a)) return a[0].toUpperCase() + a.slice(1)
+			}
+			return n + (i + 1)
+		})
+	}
+	/** „To Mi“ – bei Diensten mit nur einem Platz nur „To“ */
+	const slotAbbr = (id, pos) => { const s = svcById(id) || { positions: [] }; return s.positions.length > 1 ? svcAbbr(id) + ' ' + posAbbrs(id)[pos - 1] : svcAbbr(id) }
+
+	// zugeklappte Dienste in Liste und Tagesliste: ui.foldAll = Grundzustand, foldEx = einzeln umgeschaltete Blöcke
+	const foldEx = new Set()
+	const isFolded = (key) => (ui.foldAll !== false) !== foldEx.has(key)
+	const setFold = (key, folded) => { if (folded === (ui.foldAll !== false)) foldEx.delete(key); else foldEx.add(key); renderView() }
+	function seriesColor(ev) {
+		if (ev.color) return ev.color
+		const s = ev.series !== null && ev.series !== undefined && B && (B.series || []).find((x) => x.id === ev.series)
+		if (s && s.color) return s.color
+		if (ev.parts && ev.parts.length === 1) return svcColor(ev.parts[0].service)
+		return ev.series === null || ev.series === undefined ? '#64748b' : SERIES_COLORS[(ev.series - 1 + SERIES_COLORS.length * 10) % SERIES_COLORS.length]
+	}
+	const PICK_COLORS = ['#2563eb', '#0891b2', '#16a34a', '#65a30d', '#d97706', '#ea580c', '#dc2626', '#db2777', '#9333ea', '#7c3aed', '#475569', '#78350f']
+
+	/** Farbwahl: feste Vorschläge + eigene Farbe. get() liefert '#rrggbb' oder null (= automatisch). */
+	function colorPicker(current, autoColor, allowAuto = true) {
+		let value = current || (allowAuto ? null : autoColor)
+		// Knöpfe einmal bauen und nur die Markierung umschalten – ein Neuaufbau schloss den Farbwähler des Browsers
+		const custom = h('input', { type: 'color', value: current || autoColor, 'aria-label': 'Eigene Farbe' })
+		const auto = allowAuto ? h('button', { type: 'button', class: 'dp-swatch dp-swatch-auto', title: 'Automatisch', style: { '--sw': autoColor }, onclick: () => set(null) }, 'A') : null
+		const sw = PICK_COLORS.map((c) => ({ c, el: h('button', { type: 'button', class: 'dp-swatch', title: c, style: { '--sw': c }, 'aria-label': 'Farbe ' + c, onclick: () => { custom.value = c; set(c) } }) }))
+		const own = h('label', { class: 'dp-swatch dp-swatch-custom', title: 'Eigene Farbe wählen' }, custom, h('span', { class: 'dp-swatch-plus' }, '+'))
+		const label = h('span', { class: 'dp-color-label' })
+		const wrap = h('div', { class: 'dp-colors' }, auto, ...sw.map((x) => x.el), own, label)
+		const mark = () => {
+			if (auto) { auto.classList.toggle('is-sel', !value); auto.setAttribute('aria-pressed', String(!value)) }
+			for (const x of sw) { x.el.classList.toggle('is-sel', value === x.c); x.el.setAttribute('aria-pressed', String(value === x.c)) }
+			const isOwn = !!value && !PICK_COLORS.includes(value)
+			own.classList.toggle('is-sel', isOwn)
+			own.style.setProperty('--sw', isOwn ? value : 'transparent')
+			label.dpFill(h('i', { class: 'dp-color-prev', style: { background: value || autoColor } }), value ? (isOwn ? 'Eigene Farbe' : 'Gewählt') : 'Automatisch')
+		}
+		const set = (v) => { value = v; mark() }
+		custom.addEventListener('input', () => set(custom.value.toLowerCase()))
+		custom.addEventListener('change', () => set(custom.value.toLowerCase()))
+		mark()
+		return { el: wrap, get: () => value }
+	}
+
+	/** Ende automatisch eine Stunde nach dem Beginn setzen. */
+	function linkTimes(st, en) {
+		st.addEventListener('change', () => {
+			if (!/^\d\d:\d\d$/.test(st.value)) return
+			const [hh, mm] = st.value.split(':').map(Number)
+			const t = (hh * 60 + mm + 60) % 1440
+			en.value = String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0')
+		})
+	}
+
+	/** Auswahl mehrerer Dienste (Häkchen-Chips). get() liefert die IDs. */
+	function servicePicker(selected, list = services(), onChange = null) {
+		const boxes = list.map((s) => ({ s, el: h('input', { type: 'checkbox', checked: selected.includes(s.id) }) }))
+		if (onChange) for (const b of boxes) b.el.addEventListener('change', () => onChange(b.s.id, b.el.checked, b.el))
+		return {
+			el: h('div', { class: 'dp-chips' }, ...boxes.map(({ s, el }) => h('label', { class: 'dp-chipbtn' }, el, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), s.name))),
+			get: () => boxes.filter((b) => b.el.checked).map((b) => b.s.id),
+			set: (id, on) => { const b = boxes.find((x) => x.s.id === id); if (b) b.el.checked = on },
+		}
+	}
+
+	const assignOf = (part) => part.assign || {}
+	/** Dienst-Filter: leer = alle Dienste, sonst die gewählten */
+	const svcAll = () => !ui.svcs.length
+	const svcOn = (id) => svcAll() || ui.svcs.includes(+id)
+	const svcOne = () => (ui.svcs.length === 1 ? ui.svcs[0] : null)
+	const partsOf = (ev) => (ev.parts || []).filter((p) => svcOn(p.service))
+	// „mein Dienst“ bezogen auf die gerade gefilterten Dienste
+	const isMine = (ev) => partsOf(ev).some((p) => Object.values(assignOf(p)).includes(me()))
+	const isDraft = (ev) => !(ev.parts || []).length || (ev.parts || []).some((p) => !p.published)
+	const slotKey = (evId, sid, p) => `${evId}:${sid}:${p}`
+	const openKeys = () => new Set([...B.swaps.openSlots, ...B.swaps.outgoing, ...B.swaps.all]
+		.filter((s) => s.kind === 'open' && s.status === 'open').map((s) => slotKey(s.eventId, s.serviceId, s.position)))
+	const pendingKeys = () => new Set([...B.swaps.incoming, ...B.swaps.outgoing, ...B.swaps.all]
+		.filter((s) => s.kind !== 'open' && s.status === 'open').map((s) => slotKey(s.eventId, s.serviceId, s.position)))
+	const hasKey = (ev, set) => (ev.parts || []).some((p) => { const s = svcById(p.service); return s && s.positions.some((_, i) => set.has(slotKey(ev.id, p.service, i + 1))) })
+	// Feiertage und Ferien (aus dem Datenpaket, je nach Bundesland der Person)
+	let holCache = null
+	function holMaps() {
+		const hd = (B && B.holidays) || { feiertage: [], ferien: [] }
+		if (holCache && holCache.src === hd) return holCache
+		const fei = {}
+		for (const f of hd.feiertage || []) fei[f.date] = f.name
+		holCache = { src: hd, fei, fer: hd.ferien || [] }
+		return holCache
+	}
+	const feiertag = (iso) => holMaps().fei[iso] || null
+	const ferienOf = (iso) => { for (const f of holMaps().fer) if (iso >= f.from && iso <= f.to) return f.name; return null }
+	const hasHolidays = () => !!(holMaps().fer.length || Object.keys(holMaps().fei).length)
+
+	function allEvents() {
+		const seen = new Set(), out = []
+		for (const e of [...(B.events || []), ...Object.values(extraEvents).flat()]) {
+			if (!seen.has(e.id)) { seen.add(e.id); out.push(e) }
+		}
+		return out.filter((e) => svcAll() || partsOf(e).length).sort((a, b) => a.start - b.start)
+	}
+
+	function token() { return (window.OC && window.OC.requestToken) || P.token }
+	async function api(method, path, body) {
+		if (!online && method !== 'GET') throw new Error('Offline – Ändern geht erst wieder mit Verbindung.')
+		let r
+		try {
+			r = await fetch(P.base + '/api' + path, {
+				method, credentials: 'same-origin',
+				headers: Object.assign({ requesttoken: token(), Accept: 'application/json' }, body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+				body: body !== undefined ? JSON.stringify(body) : undefined,
+			})
+		} catch (e) {
+			setOnline(false)
+			throw new Error('Keine Verbindung zum Server.')
+		}
+		setOnline(true)
+		if (r.status === 401 || r.status === 412 || (r.redirected && r.url.includes('/login'))) {
+			authProblem = true
+			renderTop()
+			throw new Error('Bitte neu anmelden.')
+		}
+		let data = {}
+		try { data = await r.json() } catch (e) { /* leer */ }
+		if (!r.ok) throw new Error(data.error || ('Fehler ' + r.status))
+		return data
+	}
+
+	async function refresh(quiet) {
+		try {
+			const b = await api('GET', '/bundle')
+			// Neue App-Version auf dem Server → Seite einmal neu laden (installierte App hält sonst die alte Fassung im Speicher)
+			if (b.version && P.version && b.version !== P.version) {
+				let tried = null
+				try { tried = sessionStorage.getItem('dienstplan:reloaded') } catch (e) { /* egal */ }
+				if (tried !== b.version) {
+					try { sessionStorage.setItem('dienstplan:reloaded', b.version) } catch (e) { /* egal */ }
+					save(STORE_KEY, b)
+					if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('warm')
+					toast('Neue Version ' + b.version + ' – wird geladen …')
+					setTimeout(() => window.location.reload(), 600)
+					return
+				}
+			}
+			B = b
+			save(STORE_KEY, b)
+			authProblem = false
+			ui.svcs = ui.svcs.filter((id) => svcById(id))
+			if (!quiet) toast('Aktualisiert')
+		} catch (e) {
+			if (!B) throw e
+			if (!quiet) toast(e.message, true)
+		}
+		render()
+	}
+
+	function setOnline(v) {
+		if (online === v) return
+		online = v
+		renderTop()
+		renderView()
+	}
+	window.addEventListener('online', () => { online = true; refresh(true) })
+	window.addEventListener('offline', () => setOnline(false))
+
+	// ------------------------------------------------------------ Gerüst
+	let topEl, bannerEl, viewEl, draftEl, navEl, toastEl, sheetEl, busyEl
+	function shell() {
+		topEl = h('header', { class: 'dp-top' })
+		bannerEl = h('div', { class: 'dp-banner-slot' })
+		viewEl = h('main', { class: 'dp-view' })
+		draftEl = h('div', { class: 'dp-draftbar-slot' })
+		navEl = h('nav', { class: 'dp-nav', 'aria-label': 'Bereiche' })
+		toastEl = h('div', { class: 'dp-toast', role: 'status', 'aria-live': 'polite' })
+		sheetEl = h('div', { class: 'dp-sheet-wrap', hidden: true })
+		busyEl = h('div', { class: 'dp-busy', role: 'status' }, 'Bitte warten …')
+		root.dpFill(h('div', { class: 'dp-app' }, topEl, bannerEl, viewEl, draftEl, navEl), sheetEl, toastEl, busyEl)
+		// Höhe der Kopfzeile merken – darunter bleiben Dienst-Auswahl und Kalenderkopf beim Scrollen stehen
+		const setTopH = () => root.style.setProperty('--dp-top-h', topEl.offsetHeight + 'px')
+		if (window.ResizeObserver) new ResizeObserver(setTopH).observe(topEl)
+		setTopH()
+	}
+
+	const TABS = [['cal', 'Kalender', ICON.cal], ['list', 'Liste', ICON.list], ['me', 'Meine', ICON.me], ['req', 'Anfragen', ICON.req], ['more', 'Mehr', ICON.more]]
+	function reqCount() { return B ? B.swaps.incoming.length + B.swaps.openSlots.filter((s) => !(s.problems || []).length).length : 0 }
+
+	function renderTop() {
+		if (!topEl) return
+		const stand = B ? new Date(B.saved * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
+		const status = authProblem
+			? h('a', { class: 'dp-pill dp-pill-warn', href: P.loginUrl }, 'Bitte neu anmelden')
+			: (!online ? h('span', { class: 'dp-pill dp-pill-off', title: 'Gespeicherte Daten' }, svg(ICON.offline, 14), ' Offline · Stand ' + stand) : null)
+		topEl.dpFill(
+			h('div', { class: 'dp-brand' }, h('span', { class: 'dp-logo' }, svg(ICON.logo, 18)), h('span', {}, 'Dienstplan')),
+			h('div', { class: 'dp-tabs' }, ...TABS.map(([id, label]) => h('button', {
+				class: 'dp-tab' + (ui.tab === id ? ' is-active' : ''), onclick: () => go(id),
+			}, label, id === 'req' && reqCount() ? h('span', { class: 'dp-badge' }, reqCount()) : null))),
+			h('div', { class: 'dp-top-right' }, status,
+				showInstall() ? h('button', { class: 'dp-btn is-small is-primary dp-install-btn', onclick: install, title: 'Den Dienstplan als App auf diesem Gerät installieren' },
+					svg(ICON.install, 18), h('span', { class: 'dp-install-long' }, 'Als App installieren'), h('span', { class: 'dp-install-short' }, 'App')) : null,
+				h('button', { class: 'dp-icon-btn', title: 'Aktualisieren', 'aria-label': 'Aktualisieren', onclick: () => refresh(false) }, svg(ICON.sync, 20))))
+		renderBanner()
+		navEl.dpFill(...TABS.map(([id, label, icon]) => h('button', {
+			class: 'dp-nav-btn' + (ui.tab === id ? ' is-active' : ''), onclick: () => go(id), 'aria-current': ui.tab === id ? 'page' : null,
+		}, h('span', { class: 'dp-nav-ic' }, svg(icon, 22), id === 'req' && reqCount() ? h('span', { class: 'dp-badge' }, reqCount()) : null), h('span', {}, label))))
+	}
+
+	function go(tab) { ui.tab = tab; saveUi(); closeSheet(); render(); viewEl.scrollTop = 0; window.scrollTo(0, 0) }
+	function render() { renderTop(); renderView() }
+	function renderView() {
+		if (!B || !viewEl) return
+		const fn = { cal: viewCalendar, list: viewList, me: viewMe, req: viewRequests, more: viewMore }[ui.tab] || viewCalendar
+		viewEl.dpFill(...[fn()].flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false))
+		const draftScroll = ui.draftScroll
+		renderDraftBar()
+		if (!draftScroll) calScroll()
+		const st = viewEl.querySelector('.dp-sticky')
+		root.style.setProperty('--dp-sticky-h', st ? st.offsetHeight + 'px' : '0px')
+		if (st && window.ResizeObserver) new ResizeObserver(() => root.style.setProperty('--dp-sticky-h', st.offsetHeight + 'px')).observe(st)
+	}
+
+	/**
+	 * Tag/Woche öffnen: direkt zum (ersten) Termin springen statt oben bei 7 Uhr zu stehen.
+	 * Nur einmal je geöffnetem Tag bzw. geöffneter Woche – ein Neuaufbau (z. B. Aktualisieren) springt nicht erneut.
+	 */
+	let calScrollKey = null
+	function calScroll() {
+		const view = ui.calView
+		if (ui.tab !== 'cal' || (view !== 'day' && view !== 'week')) { calScrollKey = null; return }
+		const key = view + ':' + (view === 'day' ? ui.sel : mondayOf(ui.sel))
+		if (key === calScrollKey) return
+		calScrollKey = key
+		requestAnimationFrame(() => {
+			const panel = viewEl.querySelectorAll('.dp-cal-track > *')[1]
+			if (!panel) return
+			const evs = [...panel.querySelectorAll('.dp-tg-ev')]
+			let target = panel.querySelector('.dp-tg-ev.is-focus') || evs.sort((x, y) => parseFloat(x.style.top) - parseFloat(y.style.top))[0] || panel.querySelector('.dp-tg-now')
+			if (!target) return
+			scrollUnderSticky(target, panel.querySelector('.dp-tg-top'))
+		})
+	}
+	/** Element knapp unter die stehenbleibenden Kopfzeilen scrollen */
+	function scrollUnderSticky(el, extraTop) {
+		let sc = el.parentElement
+		while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement
+		if (!sc || sc === document.body) sc = document.scrollingElement || document.documentElement
+		const px = (v) => parseFloat(getComputedStyle(root).getPropertyValue(v)) || 0
+		const scTop = sc === document.scrollingElement || sc === document.documentElement ? 0 : sc.getBoundingClientRect().top
+		const cover = scTop + px('--dp-top-h') + px('--dp-sticky-h') + (extraTop ? extraTop.offsetHeight : 0)
+		const delta = el.getBoundingClientRect().top - cover - 16
+		if (Math.abs(delta) > 4) sc.scrollTop = Math.max(0, sc.scrollTop + delta)
+	}
+
+	let toastTimer
+	function toast(msg, err) {
+		toastEl.textContent = msg
+		toastEl.className = 'dp-toast is-shown' + (err ? ' is-error' : '')
+		clearTimeout(toastTimer)
+		toastTimer = setTimeout(() => { toastEl.className = 'dp-toast' }, err ? 5000 : 2200)
+	}
+	let busyCount = 0, busyTimer
+	function busy(on) {
+		busyCount = Math.max(0, busyCount + (on ? 1 : -1))
+		clearTimeout(busyTimer)
+		const app = root.querySelector('.dp-app')
+		if (busyCount) {
+			if (app) app.classList.add('is-busy')
+			busyTimer = setTimeout(() => busyEl && busyEl.classList.add('is-shown'), 350)
+		} else {
+			if (app) app.classList.remove('is-busy')
+			if (busyEl) busyEl.classList.remove('is-shown')
+		}
+	}
+	async function act(fn, ok) {
+		if (!online) { toast('Offline – Ändern geht erst wieder mit Verbindung.', true); return null }
+		busy(true)
+		try {
+			const r = await fn()
+			if (ok) toast(ok)
+			await refresh(true)
+			return r
+		} catch (e) { toast(e.message, true); return null } finally { busy(false) }
+	}
+	const btn = (label, onclick, cls = '', extra = {}) => h('button', Object.assign({ class: 'dp-btn ' + cls, onclick, disabled: !online && !extra.offlineOk }, extra), label)
+
+	// ------------------------------------------------------------ Sheet (Dialog)
+	function openSheet(title, ...content) {
+		sheetEl.hidden = false
+		const panel = h('div', { class: 'dp-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+			h('div', { class: 'dp-sheet-head' }, h('h3', {}, title), h('button', { class: 'dp-icon-btn', 'aria-label': 'Schließen', onclick: () => dismissSheet() }, svg(ICON.close, 20))),
+			h('div', { class: 'dp-sheet-body' }, ...content))
+		sheetEl.dpBack = null // eigener Rückweg (z. B. zur Plan-Übersicht) – setzt sheetBack()
+		sheetEl.dpFill(h('div', { class: 'dp-sheet-bg', onclick: () => dismissSheet() }), panel)
+		// Zurück-Taste des Browsers/Handys: schließt den Dialog bzw. geht eine Ebene zurück
+		// Läuft noch das „Zurück“ des vorigen Dialogs (Dialog → Dialog), erst danach eintragen – sonst nimmt es diesen Eintrag weg
+		if (!sheetHist) { sheetHist = true; if (ignorePop) rePush = true; else try { history.pushState({ dpSheet: true }, '') } catch (e) { /* egal */ } }
+		// Schutz: ein schneller zweiter Klick (z. B. „Einteilen“ doppelt) darf nicht im neuen Dialog landen
+		sheetEl.dpGuard = Date.now() + 600
+		if (!sheetEl.dpGuardOn) {
+			sheetEl.dpGuardOn = true
+			const block = (e) => { if (Date.now() < (sheetEl.dpGuard || 0)) { e.stopPropagation(); e.preventDefault() } }
+			sheetEl.addEventListener('click', block, true)
+			sheetEl.addEventListener('dblclick', block, true)
+		}
+		requestAnimationFrame(() => sheetEl.classList.add('is-open'))
+		return panel
+	}
+	let sheetHist = false, ignorePop = false, rePush = false
+	/** @param {boolean} keepHistory true: Verlaufseintrag stehen lassen (vor einem Seitenwechsel) */
+	function closeSheet(keepHistory = false) {
+		sheetEl.classList.remove('is-open'); sheetEl.hidden = true; sheetEl.dpFill(); sheetEl.dpBack = null
+		if (sheetHist) {
+			sheetHist = false
+			if (rePush) rePush = false // Eintrag dieses Dialogs gab es noch nicht – kein weiteres „Zurück“
+			else if (keepHistory !== true) { ignorePop = true; try { history.back() } catch (e) { ignorePop = false } }
+		}
+	}
+	/** Rückweg für den gerade offenen Dialog: Esc, ✕, Hintergrund und Zurück-Taste führen dorthin statt zu schließen */
+	function sheetBack(fn) {
+		sheetEl.dpBack = fn
+		const x = sheetEl.querySelector('.dp-sheet-head .dp-icon-btn')
+		if (x) x.onclick = () => dismissSheet()
+	}
+	function dismissSheet() { const f = sheetEl.dpBack; if (f) f(); else closeSheet() }
+	document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheetEl.hidden) { e.preventDefault(); dismissSheet() } })
+	window.addEventListener('popstate', () => {
+		if (ignorePop) {
+			ignorePop = false
+			if (rePush) { rePush = false; if (sheetHist && !sheetEl.hidden) try { history.pushState({ dpSheet: true }, '') } catch (e) { /* egal */ } }
+			return
+		}
+		if (sheetEl.hidden || !sheetHist) return
+		const f = sheetEl.dpBack
+		if (f) { try { history.pushState({ dpSheet: true }, '') } catch (e) { /* egal */ } f() } else { sheetHist = false; closeSheet(true) }
+	})
+	function ask(title, text, okLabel = 'OK', danger = false) {
+		return new Promise((resolve) => {
+			openSheet(title, h('p', { class: 'dp-text' }, text), h('div', { class: 'dp-row-end' },
+				h('button', { class: 'dp-btn', onclick: () => { closeSheet(); resolve(false) } }, 'Abbrechen'),
+				h('button', { class: 'dp-btn ' + (danger ? 'is-danger' : 'is-primary'), onclick: () => { closeSheet(); resolve(true) } }, okLabel)))
+		})
+	}
+	/** Auswahl mit mehreren Knöpfen. options: [[wert, beschriftung, klasse]] → Promise<wert|''> */
+	function choose(title, text, options) {
+		return new Promise((resolve) => {
+			openSheet(title, h('p', { class: 'dp-text' }, text), h('div', { class: 'dp-row-end dp-choose' },
+				...options.map(([v, l, c]) => h('button', { class: 'dp-btn ' + (c || ''), onclick: () => { closeSheet(); resolve(v) } }, l))))
+		})
+	}
+	const field = (label, input, cls = '') => h('label', { class: 'dp-field ' + cls }, h('span', {}, label), input)
+
+	/** Konto suchen (für Mitglieder und Verantwortliche). onPick({uid,name}) */
+	function userSearch(onPick, placeholder = 'Name suchen …', withExt = false) {
+		const input = h('input', { type: 'search', placeholder })
+		const results = h('div', { class: 'dp-chips' })
+		let timer
+		input.addEventListener('input', () => {
+			clearTimeout(timer)
+			timer = setTimeout(async () => {
+				if (input.value.trim().length < 2) { results.dpFill(); return }
+				try {
+					const { users } = await api('GET', '/users?search=' + encodeURIComponent(input.value.trim()) + (withExt ? '&ext=1' : ''))
+					results.dpFill(...users.map((u) => h('button', { type: 'button', class: 'dp-chipbtn', onclick: () => { input.value = ''; results.dpFill(); onPick(u) } }, '+ ' + u.name + (u.external ? ' (ohne Konto)' : ''))),
+						users.length ? null : h('span', { class: 'dp-hint' }, 'Niemand gefunden.'))
+				} catch (e) { /* ignorieren */ }
+			}, 250)
+		})
+		return h('div', { class: 'dp-usersearch' }, input, results)
+	}
+
+	/** Person ohne Nextcloud-Konto anlegen (p = null; mit serviceId gleich Mitglied) bzw. Name/E-Mail ändern */
+	function personSheet(p, serviceId) {
+		const name = h('input', { type: 'text', value: p ? p.name : '', placeholder: 'Vor- und Nachname', maxlength: 100 })
+		const mail = h('input', { type: 'email', value: p ? (p.email || '') : '', placeholder: 'name@beispiel.de' })
+		openSheet(p ? 'Person ohne Konto bearbeiten' : 'Person ohne Konto hinzufügen',
+			h('p', { class: 'dp-hint' }, 'Für Personen ohne Nextcloud-Konto. Sie werden ganz normal eingeteilt, können die App aber nicht öffnen: '
+				+ 'Abmelden, Abgeben und Tauschen tragen Verantwortliche für sie ein. Mit E-Mail-Adresse bekommen sie Änderungen und Erinnerungen per Mail.'),
+			h('div', { class: 'dp-form' }, field('Name', name, 'is-wide'), field('E-Mail (freiwillig)', mail, 'is-wide')),
+			h('div', { class: 'dp-row-end' }, btn('Abbrechen', () => closeSheet()), btn(p ? 'Speichern' : 'Hinzufügen', async () => {
+				if (!name.value.trim()) { toast('Bitte einen Namen angeben.', true); name.focus(); return }
+				const r = await act(() => api('POST', '/persons', { uid: p ? p.uid : '', name: name.value, email: mail.value, serviceId: p ? 0 : serviceId }),
+					p ? 'Gespeichert' : name.value.trim() + ' hinzugefügt')
+				if (r) closeSheet()
+			}, 'is-primary')))
+		setTimeout(() => name.focus(), 50)
+	}
+
+	// ------------------------------------------------------------ Dienst-Filter
+	function serviceFilter() {
+		const list = services()
+		if (list.length < 2) return null
+		// Bedienung: „Alle Dienste“ = alles markiert. Antippen eines Dienstes schaltet ihn an/aus.
+		// Gedrückt halten (oder Doppelklick) = nur dieser Dienst. Letzten abgewählt → wieder alle.
+		const ids = list.map((x) => x.id)
+		const set = (arr) => { ui.svcs = arr.length && arr.length < ids.length ? arr : []; saveUi(); renderView() }
+		const toggle = (id) => {
+			if (id === 'all') return set([])
+			const cur = svcAll() ? ids.slice() : ui.svcs.slice()
+			set(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id])
+		}
+		const only = (id) => { set([id]); toast(`Nur „${(svcById(id) || {}).name}“ – antippen fügt weitere hinzu`) }
+		const chip = (id, label, color) => {
+			const on = id === 'all' ? svcAll() : svcOn(id)
+			let timer = null, longDone = false
+			const el = h('button', {
+				class: 'dp-fchip' + (on ? ' is-active' : ''), style: color ? { '--dp-svc': color } : null, 'aria-pressed': on ? 'true' : 'false',
+				title: id === 'all' ? 'Alle Dienste zeigen' : 'Antippen: an/aus · Gedrückt halten oder Doppelklick: nur dieser Dienst',
+				onclick: () => { if (longDone) { longDone = false; return } toggle(id) },
+			}, color ? h('i', { class: 'dp-dot' + (on ? ' is-on' : ''), style: { background: color } }) : null, label)
+			if (id !== 'all') {
+				const cancel = () => { clearTimeout(timer); timer = null }
+				el.addEventListener('pointerdown', () => { longDone = false; cancel(); timer = setTimeout(() => { longDone = true; if (navigator.vibrate) navigator.vibrate(15); only(id) }, 500) })
+				el.addEventListener('pointerup', cancel); el.addEventListener('pointerleave', cancel); el.addEventListener('pointercancel', cancel)
+				el.addEventListener('contextmenu', (e) => e.preventDefault())
+				el.addEventListener('dblclick', (e) => { e.preventDefault(); only(id) })
+			}
+			return el
+		}
+		return h('div', { class: 'dp-filter', role: 'toolbar', 'aria-label': 'Dienste filtern' },
+			chip('all', 'Alle Dienste'), ...list.map((s) => chip(s.id, s.name, svcColor(s.id))),
+			h('span', { class: 'dp-filter-hint' }, 'Gedrückt halten = nur dieser'))
+	}
+
+	// ------------------------------------------------------------ Termin-Karte
+	let slotDrag = null
+	function eventCard(ev, opts = {}) {
+		const open = openKeys(), pend = pendingKeys()
+		const classes = ['dp-ev']
+		if (isMine(ev)) classes.push('is-mine')
+		if (ev.cancelled) classes.push('is-cancelled')
+		if (isDraft(ev)) classes.push('is-draft')
+		if (ev.id === ui.draft) classes.push('is-focus')
+		const badges = []
+		if (ev.cancelled) badges.push(h('span', { class: 'dp-tag dp-tag-off' }, 'abgesagt'))
+		if (hasKey(ev, open)) badges.push(h('span', { class: 'dp-tag dp-tag-open' }, 'Ersatz gesucht'))
+		if (hasKey(ev, pend)) badges.push(h('span', { class: 'dp-tag dp-tag-req' }, 'Tauschanfrage'))
+		if (!ev.allweek && feiertag(parts(ev.start).iso)) badges.push(h('span', { class: 'dp-tag dp-tag-fei' }, feiertag(parts(ev.start).iso)))
+		const future = ev.end * 1000 > Date.now()
+		const blocks = (opts.all ? (ev.parts || []) : partsOf(ev)).map((part) => {
+			const s = svcById(part.service)
+			if (!s) return null
+			const a = assignOf(part)
+			const slots = s.positions.map((pname, i) => {
+				const p = i + 1
+				const uid = a[p]
+				const searching = !uid && open.has(slotKey(ev.id, s.id, p))
+				const mineSlot = uid === me()
+				const actions = []
+				if (!ev.cancelled && future) {
+					if (mineSlot && part.published) actions.push(btn('Tauschen …', () => swapSheet(ev, s.id, p), 'is-small'))
+					const slotOpen = B.swaps.openSlots.find((x) => x.eventId === ev.id && x.serviceId === s.id && x.position === p && !(x.problems || []).length)
+					if (slotOpen) actions.push(btn('Übernehmen', () => act(() => api('POST', `/swaps/${slotOpen.id}/take`, {}), 'Dienst übernommen'), 'is-small is-primary'))
+					if (s.canManage) actions.push(btn(uid ? 'Ändern' : 'Besetzen', () => candidateSheet(ev, s.id, p, uid), 'is-small is-ghost'))
+				}
+				const row = h('div', { class: 'dp-slot' + (mineSlot ? ' is-me' : '') + (!uid ? ' is-empty' : '') + (searching ? ' is-searching' : '') },
+					h('span', { class: 'dp-pos', style: { '--dp-svc': slotColor(s.id, p) } }, s.positions.length > 1 ? pname : s.name),
+					h('span', { class: 'dp-slot-name' }, uid ? nameOf(uid) : (searching ? 'Ersatz gesucht' : 'offen'), mineSlot ? h('span', { class: 'dp-you' }, 'du') : null),
+					h('span', { class: 'dp-slot-act' }, ...actions))
+				// am Rechner: Namen auf einen anderen Platz desselben Dienstes ziehen = tauschen
+				if (s.canManage && future && !ev.cancelled && s.positions.length > 1 && online && !s.fixedPositions) {
+					row.setAttribute('draggable', 'true')
+					row.title = 'Auf einen anderen Platz ziehen = tauschen'
+					row.addEventListener('dragstart', (e) => { slotDrag = { ev: ev.id, sid: s.id, p }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(p)); row.classList.add('is-drag') })
+					row.addEventListener('dragend', () => { row.classList.remove('is-drag'); slotDrag = null })
+					row.addEventListener('dragover', (e) => { if (slotDrag && slotDrag.ev === ev.id && slotDrag.sid === s.id && slotDrag.p !== p) { e.preventDefault(); row.classList.add('is-over') } })
+					row.addEventListener('dragleave', () => row.classList.remove('is-over'))
+					row.addEventListener('drop', (e) => {
+						e.preventDefault(); row.classList.remove('is-over')
+						const src = slotDrag; slotDrag = null
+						if (src && src.ev === ev.id && src.sid === s.id && src.p !== p) act(() => api('POST', '/assign/swap', { eventId: ev.id, serviceId: s.id, a: src.p, b: p }), 'Plätze getauscht')
+					})
+				}
+				return row
+			})
+			const canSwap = s.canManage && future && !ev.cancelled && s.positions.length > 1 && Object.keys(a).length && !s.fixedPositions
+			const swapBtn = canSwap ? h('button', { class: 'dp-btn is-small is-ghost dp-swapbtn', title: 'Plätze tauschen', disabled: !online, onclick: async () => {
+				let pair = [1, 2]
+				if (s.positions.length > 2) {
+					const opts = []
+					for (let i = 1; i <= s.positions.length; i++) for (let j = i + 1; j <= s.positions.length; j++) opts.push([`${i}-${j}`, `${s.positions[i - 1]} ↔ ${s.positions[j - 1]}`])
+					const v = await choose('Plätze tauschen', `${s.name} – welche Plätze?`, opts)
+					if (!v) return
+					pair = v.split('-').map(Number)
+				}
+				act(() => api('POST', '/assign/swap', { eventId: ev.id, serviceId: s.id, a: pair[0], b: pair[1] }), 'Plätze getauscht')
+			} }, '⇅ Plätze tauschen') : null
+			const showHead = s.positions.length > 1 || !part.published || (ev.parts || []).length > 1
+			const warns = s.canManage ? (part.warnings || []) : []
+			if (opts.fold) {
+				// auf-/zuklappbar: zugeklappt stehen die Namen hinter dem Dienst, offene Plätze farbig
+				const key = `${ev.id}:${s.id}`
+				const folded = isFolded(key)
+				const expand = (e) => { e.stopPropagation(); setFold(key, false) }
+				const toggle = () => setFold(key, !folded)
+				const names = h('span', { class: 'dp-fold-names', title: 'Doppelklick: Kürzel ⇄ volle Namen' }, ...s.positions.map((pname, i) => {
+					const uid = a[i + 1]
+					const label = s.positions.length > 1 ? pname + ': ' : ''
+					if (!uid) {
+						const searching = open.has(slotKey(ev.id, s.id, i + 1))
+						return h('button', { class: 'dp-fn is-open', title: label + (searching ? 'Ersatz gesucht' : 'offen') + ' – antippen zum Aufklappen', onclick: expand }, searching ? 'Ersatz gesucht' : 'offen')
+					}
+					const mine = uid === me()
+					return h('span', { class: 'dp-fn' + (mine ? ' is-me' : ''), title: label + nameOf(uid) }, mine ? 'Du' : (ui.nameFull ? nameOf(uid) : shortName(uid)))
+				}))
+				onDouble(names, (e) => { if (e.target.closest('button')) return; ui.nameFull = !ui.nameFull; saveUi(); renderView() })
+				const empty = s.positions.filter((_, i) => !a[i + 1]).length
+				const head = h('div', { class: 'dp-part-head is-fold' + (folded ? ' is-folded' : '') + (empty && !ev.cancelled ? ' has-open' : ''), onclick: (e) => { if (!e.target.closest('.dp-fold-names, .dp-swapbtn, .dp-warn-mini')) toggle() } },
+					h('button', { class: 'dp-fold', 'aria-expanded': folded ? 'false' : 'true', title: folded ? 'Aufklappen' : 'Zuklappen' },
+						h('span', { class: 'dp-fold-arrow', 'aria-hidden': 'true' }), h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), h('strong', {}, s.name)),
+					!part.published ? h('span', { class: 'dp-tag dp-tag-draft' }, 'Entwurf') : null,
+					folded ? names : null,
+					folded && warns.length ? h('button', { class: 'dp-warn-mini', title: warns.join(' '), onclick: expand }, '⚠ ' + warns.length) : null,
+					!folded ? swapBtn : null)
+				return h('div', { class: 'dp-part' + (folded ? ' is-folded' : ''), style: { '--dp-svc': svcColor(s.id) } },
+					head,
+					folded ? null : h('div', { class: 'dp-slots' }, ...slots),
+					!folded && isWeekSvc(s.id) && !ev.allweek ? h('p', { class: 'dp-week-hint' }, 'Wochendienst (Einteilung je Woche)') : null,
+					!folded && warns.length ? h('ul', { class: 'dp-warn' }, ...warns.map((w) => h('li', {}, w))) : null)
+			}
+			return h('div', { class: 'dp-part', style: { '--dp-svc': svcColor(s.id) } },
+				showHead && s.positions.length > 1 ? h('div', { class: 'dp-part-head' }, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), h('strong', {}, s.name),
+					!part.published ? h('span', { class: 'dp-tag dp-tag-draft' }, 'Entwurf') : null, swapBtn) : null,
+				s.positions.length === 1 && !part.published ? h('div', { class: 'dp-part-head is-mini' }, h('span', { class: 'dp-tag dp-tag-draft' }, 'Entwurf: ' + s.name)) : null,
+				h('div', { class: 'dp-slots' }, ...slots),
+				isWeekSvc(s.id) && !ev.allweek ? h('p', { class: 'dp-week-hint' }, 'Wochendienst (Einteilung je Woche)') : null,
+				s.canManage && (part.warnings || []).length ? h('ul', { class: 'dp-warn' }, ...part.warnings.map((w) => h('li', {}, w))) : null)
+		})
+		return h('article', { class: classes.join(' '), style: { '--dp-series': seriesColor(ev) } },
+			h('div', { class: 'dp-ev-head' },
+				h('div', { class: 'dp-ev-when' }, ev.allweek ? h('strong', {}, fmtWeek(ev)) : [opts.showDate !== false ? h('strong', {}, fmtDay(ev.start)) : null, ` ${fmtTime(ev.start)}–${fmtTime(ev.end)}`]),
+				h('div', { class: 'dp-ev-title' }, ev.title, ...badges),
+				isLead() ? h('button', { class: 'dp-link', disabled: !online, onclick: () => eventSheet(ev) }, 'Bearbeiten') : null),
+			ev.note ? h('div', { class: 'dp-ev-note' }, ev.note) : null,
+			!(ev.parts || []).length ? h('p', { class: 'dp-hint' }, 'Kein Dienst zugeordnet.') : null,
+			...blocks)
+	}
+
+	// ------------------------------------------------------------ Kalender
+	function monthOf(iso) { return iso.slice(0, 7) }
+	/** Doppelklick bzw. doppelt tippen (Handy) erkennen */
+	function onDouble(el, fn) {
+		let last = 0
+		el.addEventListener('dblclick', (e) => { e.preventDefault(); fn(e) })
+		el.addEventListener('pointerup', (e) => {
+			if (e.pointerType === 'mouse') return
+			const now = Date.now()
+			if (now - last < 320) { last = 0; fn(e) } else last = now
+		})
+		return el
+	}
+	// Doppeltipp über Neuaufbau hinweg erkennen (der erste Tipp baut die Ansicht neu auf)
+	let lastTap = { k: null, t: 0 }
+	const isDoubleTap = (k) => { const now = Date.now(), d = lastTap.k === k && now - lastTap.t < 400; lastTap = d ? { k: null, t: 0 } : { k, t: now }; return d }
+	const openDay = (iso) => { ui.sel = iso; ui.month = monthOf(iso); ui.calView = 'day'; renderView() }
+	const hhmm = (min) => String(Math.floor(min / 60) % 24).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0')
+	/** Beschriftung eines Wochen-Balkens: „Hausmeisterwoche · Bernd“ */
+	function weekBarLabel(e) {
+		const names = []
+		const ps = partsOf(e)
+		for (const p of ps) {
+			const n = Object.values(assignOf(p)).map((u) => (u === me() ? 'du' : nameOf(u))).join(', ') || 'offen'
+			names.push(ps.length > 1 ? `${(svcById(p.service) || {}).name}: ${n}` : n)
+		}
+		return e.title + (names.length ? ' · ' + names.join(' · ') : '')
+	}
+	/** Tageskästchen eines Monats; Wochen-Einträge (Mo–So) als durchgehender Balken über die Woche */
+	function monthGrid(month, byDay, open, today) {
+		const first = `${month}-01`
+		const firstWd = (new Date(first + 'T12:00:00Z').getUTCDay() + 6) % 7 // Mo = 0
+		const gridStart = isoAdd(first, -firstWd)
+		const weeks = []
+		for (let w = 0; w < 6; w++) {
+			const monday = isoAdd(gridStart, w * 7)
+			if (w >= 5 && monthOf(monday) !== month) break
+			const bars = (byDay[monday] || []).filter((e) => e.allweek && parts(e.start).iso === monday)
+				.sort((a, b) => (a.title || '').localeCompare(b.title || '') || a.id - b.id) // immer gleiche Reihenfolge
+			// Ferien als Band über den Ferientagen dieser Woche (eine Zeile über den Wochen-Einträgen)
+			const fsegs = []
+			for (let i = 0; i < 7; i++) {
+				const n = ferienOf(isoAdd(monday, i))
+				const last = fsegs[fsegs.length - 1]
+				if (n && last && last.name === n && last.c1 === i - 1) last.c1 = i
+				else if (n) fsegs.push({ name: n, c0: i, c1: i })
+			}
+			const frow = fsegs.length ? 1 : 0
+			const cells = []
+			for (let i = 0; i < 7; i++) {
+				const iso = isoAdd(monday, i)
+				const all = byDay[iso] || []
+				const list = all.filter((e) => !e.allweek)
+				cells.push(h('div', {
+					class: 'dp-day' + (monthOf(iso) !== month ? ' is-out' : '') + (iso === today ? ' is-today' : '') + (iso === ui.sel ? ' is-sel' : '') + (all.some(isMine) ? ' has-mine' : '') + (feiertag(iso) ? ' is-hol' : ''),
+					role: 'button', tabindex: '0',
+					onclick: () => {
+						if (isDoubleTap('d' + iso)) return openDay(iso)
+						ui.sel = iso; if (monthOf(iso) !== ui.month) ui.month = monthOf(iso); renderView()
+					},
+					onkeydown: (k) => { if (k.key === 'Enter') openDay(iso) },
+					'aria-label': fmtIso(iso) + (feiertag(iso) ? ` (${feiertag(iso)})` : '') + (all.length ? `, ${all.length} Termin(e)` : '') + ' – doppelt tippen öffnet den Tag',
+					title: feiertag(iso) || undefined,
+				}, h('span', { class: 'dp-day-top' }, h('span', { class: 'dp-day-n' }, +iso.slice(8)), feiertag(iso) ? h('span', { class: 'dp-day-hol' }, feiertag(iso)) : null),
+				h('span', { class: 'dp-day-evs' }, ...list.slice(0, 3).map((e) => h('span', {
+					class: 'dp-chip' + (e.id === ui.draft ? ' is-focus' : '') + (isMine(e) ? ' is-mine' : '') + (e.cancelled ? ' is-cancelled' : '') + (isDraft(e) ? ' is-draft' : '') + (hasKey(e, open) ? ' is-open' : ''),
+					style: { '--dp-series': seriesColor(e) },
+				}, h('span', { class: 'dp-chip-t' }, fmtTime(e.start)), h('span', { class: 'dp-chip-x' }, e.title))), list.length > 3 ? h('span', { class: 'dp-more' }, '+' + (list.length - 3)) : null)))
+			}
+			const barEls = bars.map((e, k) => h('div', {
+				class: 'dp-wbar' + (e.id === ui.draft ? ' is-focus' : '') + (isMine(e) ? ' is-mine' : '') + (e.cancelled ? ' is-cancelled' : '') + (isDraft(e) ? ' is-draft' : '') + (hasKey(e, open) ? ' is-open' : ''),
+				style: { '--dp-series': seriesColor(e), '--k': k },
+				'aria-hidden': 'true',
+			}, h('span', {}, weekBarLabel(e))))
+			const ferEls = fsegs.map((f) => h('div', { class: 'dp-fbar', style: { '--c0': f.c0, '--c1': f.c1 }, title: f.name, 'aria-hidden': 'true' }, h('span', {}, f.name)))
+			weeks.push(h('div', {
+				class: 'dp-wk', style: { '--wb': Math.min(bars.length, 3), '--fr': frow },
+				// Tipp auf einen Balken wählt den Tag darunter, Doppeltipp öffnet ihn
+				onclick: (ev) => {
+					if (!ev.target.closest('.dp-wbar, .dp-fbar')) return
+					const r = ev.currentTarget.getBoundingClientRect()
+					const i = Math.max(0, Math.min(6, Math.floor((ev.clientX - r.left) / r.width * 7)))
+					const iso = isoAdd(monday, i)
+					if (isDoubleTap('d' + iso)) return openDay(iso)
+					ui.sel = iso; if (monthOf(iso) !== ui.month) ui.month = monthOf(iso); renderView()
+				},
+			}, ...cells, ...ferEls, ...barEls.slice(0, 3)))
+		}
+		return h('div', { class: 'dp-cal-panel', 'data-month': month }, ...weeks)
+	}
+	/** Termin im Detail (wie ein Klick in Teams): Karte mit Tauschen, Ändern … */
+	/**
+	 * Leiste nach „Anlegen + Vorschlag“: der neue Termin ist als Entwurf eingeteilt – im Kalender ansehen,
+	 * dann hier freigeben (oder später über „Planen“).
+	 */
+	function renderDraftBar() {
+		if (!draftEl) return
+		const e = ui.draft && allEvents().find((x) => x.id === ui.draft)
+		const ps = e ? (e.parts || []).filter((p) => canSvc(p.service)) : []
+		if (!e || e.cancelled || !ps.length) { ui.draft = null; draftEl.dpFill(); return }
+		const drafts = ps.filter((p) => !p.published)
+		const done = !drafts.length
+		const line = (p) => {
+			const sv = svcById(p.service) || { name: '?', positions: [] }
+			const a = assignOf(p)
+			const who = sv.positions.map((pn, i) => (sv.positions.length > 1 ? pn + ': ' : '') + (a[i + 1] ? nameOf(a[i + 1]) : 'offen')).join(' · ')
+			return h('div', { class: 'dp-draftbar-line' }, h('i', { class: 'dp-dot', style: { background: svcColor(p.service) } }), h('strong', {}, sv.name), ' ', who,
+				p.published ? h('span', { class: 'dp-tag dp-tag-ok' }, '✓') : null,
+				(p.warnings || []).length ? h('div', { class: 'dp-hint dp-draftbar-warn' }, p.warnings.join(' ')) : null)
+		}
+		const iso = parts(e.start).iso
+		draftEl.dpFill(h('div', { class: 'dp-draftbar', role: 'region', 'aria-label': 'Neuer Termin' },
+			h('div', { class: 'dp-draftbar-head' }, h('span', { class: 'dp-tag dp-tag-draft' }, done ? 'freigegeben' : 'Entwurf'), h('strong', {}, e.title), h('span', { class: 'dp-hint' }, fmtWhen(e)),
+				h('button', { class: 'dp-icon-btn', 'aria-label': 'Leiste schließen', title: done ? 'Schließen' : 'Schließen – der Entwurf bleibt, freigeben geht auch später unter „Planen“', onclick: () => { ui.draft = null; renderDraftBar() } }, svg(ICON.close, 18))),
+			h('div', { class: 'dp-draftbar-body' }, ...ps.map(line)),
+			h('div', { class: 'dp-draftbar-btns' },
+				btn('Zeigen', () => { ui.sel = iso; ui.month = monthOf(iso); ui.draftScroll = true; if (ui.tab !== 'cal') go('cal'); else renderView() }, 'is-small is-ghost', { title: 'Im Kalender zeigen' }),
+				btn('Ändern', () => eventDetail(e), 'is-small', { title: 'Einteilung ändern' }),
+				done ? btn('Fertig', () => { ui.draft = null; renderDraftBar() }, 'is-small is-primary')
+					: btn('Freigeben', async () => {
+						const r = await act(() => api('POST', '/plan/publish', { from: iso, to: iso, services: drafts.map((p) => p.service), events: [e.id] }), 'Freigegeben – die Eingeteilten werden benachrichtigt')
+						if (r) { ui.draft = null; renderDraftBar() }
+					}, 'is-small is-primary'))))
+		// nach dem Anlegen bzw. „Zeigen“: Termin im Kalender sichtbar machen (oberhalb der Leiste)
+		if (ui.draftScroll) {
+			ui.draftScroll = false
+			requestAnimationFrame(() => {
+				const el = viewEl.querySelector('.is-focus') || viewEl.querySelector('.dp-day.is-sel')
+				if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+			})
+		}
+	}
+
+	function eventDetail(e) {
+		openSheet(e.allweek ? fmtWeek(e) : `${fmtDayLong(e.start)}, ${fmtTime(e.start)}–${fmtTime(e.end)}`, eventCard(e, { showDate: false }))
+	}
+	const minOf = (ts) => { const [hh, mm] = parts(ts).time.split(':').map(Number); return hh * 60 + mm }
+	/**
+	 * Zeitraster wie in MS Teams/Outlook: links Uhrzeiten, je Tag eine Spalte, Termine als Blöcke nach Beginn und Dauer,
+	 * Wochen-Einträge oben im Ganztags-Band, rote Linie für „jetzt“.
+	 */
+	function timeGrid(days, byDay, open, today, compact) {
+		const timed = days.map((iso) => (byDay[iso] || []).filter((e) => !e.allweek))
+		// sichtbarer Bereich: 7–21 Uhr, bei früheren/späteren Terminen erweitert
+		let from = 7, to = 21
+		for (const list of timed) for (const e of list) {
+			from = Math.min(from, Math.floor(minOf(e.start) / 60))
+			const em = parts(e.end).iso !== parts(e.start).iso ? 24 * 60 : minOf(e.end)
+			to = Math.max(to, Math.ceil(em / 60))
+		}
+		// Pixel je Stunde: so groß, dass in jedem Block Titel, Zeit und alle Namen Platz haben (wie viel Zeilen braucht der Termin?)
+		const perSlot = days.length > 1 || compact // je Platz eine Zeile (Woche, Handy); Tag am Rechner: je Dienst eine Zeile
+		const lineCount = (e) => 2 + partsOf(e).reduce((n, p) => n + (perSlot ? ((svcById(p.service) || { positions: [1] }).positions.length) : 1), 0)
+		const lh = perSlot ? 16 : 19
+		const detailed = !compact || days.length === 1
+		const needPx = (e) => (detailed ? lineCount(e) * lh + 10 : 0)
+		let H = compact ? 40 : 52
+		if (detailed) {
+			for (const list of timed) for (const e of list) H = Math.max(H, Math.ceil(needPx(e) / Math.max(1, (e.end - e.start) / 3600)))
+			H = Math.min(H, 96)
+		}
+		const hours = []
+		for (let hh = from; hh < to; hh++) hours.push(hh)
+		const nowIso = todayIso(), nowMin = minOf(Date.now() / 1000)
+		// Ganztags-Band: Wochen-Einträge (Mo–So) über die Spalten
+		const weekEvs = []
+		for (const iso of days) for (const e of byDay[iso] || []) if (e.allweek && !weekEvs.includes(e)) weekEvs.push(e)
+		const band = weekEvs.length ? h('div', { class: 'dp-tg-band', style: { '--n': days.length } },
+			h('div', { class: 'dp-tg-gut dp-tg-bandlbl' }, 'Woche'),
+			h('div', { class: 'dp-tg-bandbars' }, ...weekEvs.map((e) => {
+				const startIdx = Math.max(0, days.indexOf(parts(e.start).iso))
+				return h('button', {
+					class: 'dp-tg-bar' + (e.id === ui.draft ? ' is-focus' : '') + (isMine(e) ? ' is-mine' : '') + (isDraft(e) ? ' is-draft' : '') + (e.cancelled ? ' is-cancelled' : '') + (hasKey(e, open) ? ' is-open' : ''),
+					style: { '--dp-series': seriesColor(e), gridColumn: days.length > 1 ? `${startIdx + 1} / span ${Math.min(7, days.length - startIdx)}` : '1 / -1' },
+					onclick: () => eventDetail(e),
+				}, h('span', {}, weekBarLabel(e)))
+			}))) : null
+		// Spalten
+		const cols = days.map((iso, di) => {
+			const list = timed[di].slice().sort((x, y) => x.start - y.start || y.end - x.end)
+			// Überschneidungen nebeneinander (Bahnen je Gruppe)
+			const placed = []
+			let group = [], groupEnd = -1
+			const flush = () => { const n = Math.max(...group.map((g) => g.lane)) + 1; for (const g of group) g.lanes = n; group = [] }
+			for (const e of list) {
+				// kurze Termine dürfen etwas höher sein als ihre Dauer, damit alle Namen lesbar sind
+				const s0 = minOf(e.start), e0 = Math.max(parts(e.end).iso !== iso ? 24 * 60 : Math.max(minOf(e.end), s0 + 15), s0 + Math.ceil(needPx(e) / H * 60))
+				if (group.length && s0 >= groupEnd) flush()
+				const used = group.filter((g) => g.e0 > s0).map((g) => g.lane)
+				let lane = 0; while (used.includes(lane)) lane++
+				const item = { e, s0, e0, lane }
+				group.push(item); placed.push(item); groupEnd = Math.max(groupEnd, e0)
+			}
+			if (group.length) flush()
+			const blocks = placed.map(({ e, s0, e0, lane, lanes }) => {
+				const top = (s0 - from * 60) / 60 * H, height = Math.max((e0 - s0) / 60 * H, compact ? 20 : 24)
+				const short = height < 44
+				const ps = partsOf(e)
+				// schmale Woche: überlappende Termine leicht versetzt übereinander (wie Teams mobil), sonst nebeneinander
+				const cascade = compact && days.length > 1
+				const pos = cascade
+					? { left: lane * 7 + 'px', width: `calc(100% - ${lane * 7 + 3}px)`, zIndex: 1 + lane }
+					: { left: `calc(${lane} * 100% / ${lanes})`, width: `calc(100% / ${lanes} - 3px)` }
+				return h('div', {
+					class: 'dp-tg-ev' + (e.id === ui.draft ? ' is-focus' : '') + (isMine(e) ? ' is-mine' : '') + (isDraft(e) ? ' is-draft' : '') + (e.cancelled ? ' is-cancelled' : '') + (hasKey(e, open) ? ' is-open' : '') + (short ? ' is-short' : ''),
+					style: Object.assign({ '--dp-series': seriesColor(e), top: top + 'px', height: height - 2 + 'px' }, pos),
+					role: 'button', tabindex: '0',
+					onclick: () => eventDetail(e),
+					onkeydown: (k) => { if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); eventDetail(e) } },
+					title: `${fmtTime(e.start)}–${fmtTime(e.end)} ${e.title}`,
+				}, h('span', { class: 'dp-tg-ev-x' }, e.title),
+				h('span', { class: 'dp-tg-ev-t' }, `${fmtTime(e.start)}–${fmtTime(e.end)}`),
+				...(short ? [] : ps.map((p) => {
+					// wer macht was: je Platz Name + Aufgabe (Woche: eine Zeile je Platz, Tag: Dienst mit allen Plätzen in einer Zeile)
+					const s = svcById(p.service) || { name: '', positions: [] }
+					const a = assignOf(p)
+					const one = s.positions.length === 1
+					const slot = (pn, i) => {
+						const u = a[i + 1]
+						const nm = u ? (u === me() ? 'du' : nameOf(u)) : 'offen'
+						const role = one ? s.name : pn
+						return h('span', { class: 'dp-tg-slot' + (u ? '' : ' is-open') + (u === me() ? ' is-me' : ''), style: one ? null : { '--dp-svc': slotColor(p.service, i + 1) } },
+							h('span', { class: 'r' }, role), h('span', { class: 'n' }, nm))
+					}
+					if (!perSlot) {
+						return h('span', { class: 'dp-tg-part', style: { '--dp-svc': svcColor(p.service) } },
+							!one ? h('span', { class: 'dp-tg-svc' }, s.name) : null, ...s.positions.map(slot))
+					}
+					return s.positions.map((pn, i) => h('span', { class: 'dp-tg-line', style: { '--dp-svc': slotColor(p.service, i + 1) } }, slot(pn, i)))
+				}).flat()))
+			})
+			const nowLine = iso === nowIso && nowMin >= from * 60 && nowMin <= to * 60 ? h('div', { class: 'dp-tg-now', style: { top: (nowMin - from * 60) / 60 * H + 'px' } }) : null
+			const col = h('div', { class: 'dp-tg-col' + (iso === today ? ' is-today' : '') + (iso === ui.sel && days.length > 1 ? ' is-sel' : ''), style: { height: hours.length * H + 'px', '--h': H + 'px' } }, ...blocks, nowLine)
+			if (days.length > 1) onDouble(col, (e) => { if (!e.target.closest('.dp-tg-ev, .dp-tg-new')) { clearTimeout(ghostTimer); openDay(iso) } })
+			if (isLead()) slotPicker(col, iso, from, H)
+			return col
+		})
+		const head = days.length > 1 ? h('div', { class: 'dp-tg-head', style: { '--n': days.length } }, h('div', { class: 'dp-tg-gut' }),
+			...days.map((iso, i) => {
+				const d = new Date(iso + 'T12:00:00Z')
+				return h('button', { class: 'dp-tg-dh' + (iso === today ? ' is-today' : '') + (iso === ui.sel ? ' is-sel' : ''), title: 'Doppelklick: Tag öffnen', onclick: () => { if (narrow()) openDay(iso) } },
+					h('span', { class: 'dn' }, d.getUTCDate()), h('span', { class: 'wd' }, WDL[(d.getUTCDay() + 6) % 7 + 1].slice(0, compact ? 2 : 10)),
+					feiertag(iso) ? h('span', { class: 'hol', title: feiertag(iso) }, feiertag(iso)) : ferienOf(iso) ? h('span', { class: 'fer', title: ferienOf(iso) }, ferienOf(iso)) : null)
+			})) : null
+		const holLine = days.length === 1 && (feiertag(days[0]) || ferienOf(days[0])) ? h('div', { class: 'dp-hol-line' },
+			feiertag(days[0]) ? h('span', { class: 'dp-holpill is-fei' }, feiertag(days[0])) : null,
+			ferienOf(days[0]) ? h('span', { class: 'dp-holpill is-fer' }, ferienOf(days[0])) : null) : null
+		if (head) for (const b of head.querySelectorAll('.dp-tg-dh')) { const iso = days[[...head.querySelectorAll('.dp-tg-dh')].indexOf(b)]; onDouble(b, () => openDay(iso)) }
+		return h('div', { class: 'dp-tg' + (compact ? ' is-compact' : '') + (days.length === 1 ? ' is-day' : ''), style: { '--n': days.length } },
+			head || band || holLine ? h('div', { class: 'dp-tg-top' }, holLine, head, band) : null,
+			h('div', { class: 'dp-tg-body' },
+				h('div', { class: 'dp-tg-gut dp-tg-hours', style: { height: hours.length * H + 'px' } }, ...hours.map((hh, i) => h('span', { style: { top: i * H + 'px' } }, String(hh).padStart(2, '0') + ':00'))),
+				...cols))
+	}
+	/**
+	 * Termin anlegen wie in Teams: freie Zeit antippen (30-Min-Raster, 1 Std.) oder mit der Maus ziehen.
+	 * Es erscheint „Neuer Termin …“; Antippen öffnet das Formular mit Datum und Uhrzeit.
+	 */
+	let ghostEl = null, ghostTimer = null
+	function slotPicker(col, iso, from, H) {
+		const minAt = (y) => Math.max(0, Math.round((from * 60 + y / H * 60) / 30) * 30)
+		const show = (a, b) => {
+			if (ghostEl) ghostEl.remove()
+			const s0 = Math.min(a, b), e0 = Math.max(Math.max(a, b), s0 + 30)
+			ghostEl = h('button', {
+				class: 'dp-tg-new', style: { top: (s0 - from * 60) / 60 * H + 'px', height: (e0 - s0) / 60 * H - 2 + 'px' },
+				onclick: (ev) => { ev.stopPropagation(); const g = ghostEl; ghostEl = null; g.remove(); eventSheet(null, { date: iso, start: hhmm(s0), end: hhmm(Math.min(e0, 24 * 60 - 1)) }) },
+			}, h('b', {}, '+ Neuer Termin'), h('span', {}, `${hhmm(s0)}–${hhmm(e0)}`))
+			col.append(ghostEl)
+		}
+		let down = null
+		col.addEventListener('pointerdown', (e) => {
+			if (e.button !== 0 || e.target.closest('.dp-tg-ev, .dp-tg-new') || !online) return
+			const y = e.clientY - col.getBoundingClientRect().top
+			down = { y, t: Date.now(), mouse: e.pointerType === 'mouse', start: minAt(y) }
+		})
+		col.addEventListener('pointermove', (e) => {
+			if (!down || !down.mouse || !(e.buttons & 1)) return
+			const y = e.clientY - col.getBoundingClientRect().top
+			if (Math.abs(y - down.y) > 6) { down.dragged = true; show(down.start, minAt(y)) }
+		})
+		col.addEventListener('pointerup', () => {
+			if (!down) return
+			const d = down; down = null
+			if (d.dragged || Date.now() - swipeBlockClick < 350) return
+			// kurzer Tipp: 1 Stunde ab der angetippten halben Stunde
+			const s0 = Math.floor((d.start) / 30) * 30
+			clearTimeout(ghostTimer)
+			ghostTimer = setTimeout(() => { if (document.contains(col)) show(s0, s0 + 60) }, 280) // kurz warten: Doppelklick öffnet stattdessen den Tag
+		})
+	}
+	const narrow = () => window.matchMedia && window.matchMedia('(max-width: 640px)').matches
+	function weekPanel(monday, byDay, open, today) {
+		const days = []
+		for (let i = 0; i < 7; i++) days.push(isoAdd(monday, i))
+		return h('div', { class: 'dp-week-panel' }, timeGrid(days, byDay, open, today, narrow()))
+	}
+	function dayPanel(iso, byDay, open, today) {
+		const n = (byDay[iso] || []).length
+		return h('div', { class: 'dp-day-panel' }, timeGrid([iso], byDay, open, today, narrow()),
+			!n ? h('p', { class: 'dp-hint dp-day-empty' }, 'Keine Termine an diesem Tag.') : null)
+	}
+	/** Übersicht zum Hinspringen (Klick auf Monat/Woche/Tag im Kopf) */
+	function jumpSheet(view) {
+		let year = +ui.month.slice(0, 4)
+		let shown = ui.month
+		const body = h('div', { class: 'dp-jump' })
+		const go = (fn) => { fn(); ui.month = monthOf(ui.sel); closeSheet(); renderView() }
+		const today = todayIso()
+		const draw = () => {
+			if (view === 'month') {
+				body.dpFill(
+					h('div', { class: 'dp-jump-nav' },
+						h('button', { class: 'dp-icon-btn', 'aria-label': 'Vorheriges Jahr', onclick: () => { year--; draw() } }, svg(ICON.left)),
+						h('strong', {}, String(year)),
+						h('button', { class: 'dp-icon-btn', 'aria-label': 'Nächstes Jahr', onclick: () => { year++; draw() } }, svg(ICON.right))),
+					h('div', { class: 'dp-jump-months' }, ...MONTHS.map((mn, i) => {
+						const mm = `${year}-${String(i + 1).padStart(2, '0')}`
+						return h('button', { class: (mm === ui.month ? 'is-sel' : '') + (mm === monthOf(today) ? ' is-today' : ''),
+							onclick: () => { ui.month = mm; if (monthOf(ui.sel) !== mm) ui.sel = mm + '-01'; closeSheet(); renderView() } }, mn.slice(0, 3))
+					})))
+				return
+			}
+			// Woche/Tag: kleiner Monatskalender (bei Woche ganze Zeile wählbar, mit KW)
+			const first = shown + '-01'
+			const start = mondayOf(first)
+			const rows = []
+			for (let w = 0; w < 6; w++) {
+				const mon = isoAdd(start, w * 7)
+				if (w >= 4 && monthOf(mon) !== shown) break
+				const kw = weekTitle(mon).split(' · ')[0].replace('KW ', '')
+				const cells = []
+				for (let i = 0; i < 7; i++) {
+					const iso = isoAdd(mon, i)
+					cells.push(h('button', { class: 'dp-jd' + (monthOf(iso) !== shown ? ' is-out' : '') + (iso === today ? ' is-today' : '') + (iso === ui.sel ? ' is-sel' : ''),
+						onclick: () => go(() => { ui.sel = view === 'week' ? iso : iso }) }, +iso.slice(8)))
+				}
+				const selWeek = view === 'week' && mondayOf(ui.sel) === mon
+				rows.push(h('div', { class: 'dp-jrow' + (view === 'week' ? ' is-weekpick' : '') + (selWeek ? ' is-sel' : '') },
+					h('button', { class: 'dp-jkw', title: 'Kalenderwoche ' + kw, onclick: () => go(() => { ui.sel = view === 'week' ? mon : mon }) }, kw), ...cells))
+			}
+			const [yy, mm] = shown.split('-').map(Number)
+			body.dpFill(
+				h('div', { class: 'dp-jump-nav' },
+					h('button', { class: 'dp-icon-btn', 'aria-label': 'Vorheriger Monat', onclick: () => { shown = isoAddMonths(first, -1).slice(0, 7); draw() } }, svg(ICON.left)),
+					h('strong', {}, `${MONTHS[mm - 1]} ${yy}`),
+					h('button', { class: 'dp-icon-btn', 'aria-label': 'Nächster Monat', onclick: () => { shown = isoAddMonths(first, 1).slice(0, 7); draw() } }, svg(ICON.right))),
+				h('div', { class: 'dp-jrow dp-jhead' }, h('span', { class: 'dp-jkw' }, 'KW'), ...WD.slice(1).map((d) => h('span', {}, d))),
+				...rows)
+		}
+		draw()
+		openSheet(view === 'month' ? 'Monat wählen' : view === 'week' ? 'Woche wählen' : 'Tag wählen', body,
+			h('div', { class: 'dp-row-end' }, btn('Heute', () => go(() => { ui.sel = today }), '', { offlineOk: true })))
+	}
+	const mondayOf = (iso) => isoAdd(iso, -((new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7))
+	const weekTitle = (mon) => {
+		const a = new Date(mon + 'T12:00:00Z'), b = new Date(isoAdd(mon, 6) + 'T12:00:00Z')
+		const kw = (() => { const t = new Date(a); t.setUTCDate(t.getUTCDate() + 3); const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 4)); return 1 + Math.round(((t - y0) / 86400000 - 3 + ((y0.getUTCDay() + 6) % 7)) / 7) })()
+		return `KW ${kw} · ${a.getUTCDate()}.${a.getUTCMonth() + 1}.–${b.getUTCDate()}.${b.getUTCMonth() + 1}.`
+	}
+	const dayTitle = (iso) => { const d = new Date(iso + 'T12:00:00Z'); return `${WD[(d.getUTCDay() + 6) % 7 + 1]}, ${d.getUTCDate()}. ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` }
+
+	function viewCalendar() {
+		if (!ui.sel) ui.sel = todayIso()
+		if (!ui.month) ui.month = monthOf(ui.sel)
+		const view = ['month', 'week', 'day'].includes(ui.calView) ? ui.calView : 'month'
+		const first = `${ui.month}-01`
+		const prevM = isoAddMonths(first, -1).slice(0, 7), nextM = isoAddMonths(first, 1).slice(0, 7)
+		ensureMonth(ui.month); ensureMonth(prevM); ensureMonth(nextM)
+		if (view !== 'month') { ensureMonth(monthOf(isoAdd(ui.sel, -7))); ensureMonth(monthOf(isoAdd(ui.sel, 7))) }
+		const evs = allEvents().filter((e) => !ui.mine || isMine(e))
+		const byDay = {}
+		for (const e of evs) {
+			if (e.allweek) { const d0 = parts(e.start).iso; for (let i = 0; i < 7; i++) (byDay[isoAdd(d0, i)] ||= []).push(e) }
+			else (byDay[parts(e.start).iso] ||= []).push(e)
+		}
+		for (const k in byDay) byDay[k].sort((a, b) => (b.allweek - a.allweek) || (a.start - b.start))
+		const open = openKeys()
+		const today = todayIso()
+		const monthTitle = (mm) => { const [yy, m2] = mm.split('-').map(Number); return `${MONTHS[m2 - 1]} ${yy}` }
+
+		// drei Seiten (vorher | jetzt | nachher) fürs Wischen
+		let panels, titles, onGo
+		if (view === 'month') {
+			panels = [prevM, ui.month, nextM].map((mm) => monthGrid(mm, byDay, open, today))
+			titles = [prevM, ui.month, nextM].map(monthTitle)
+			onGo = (dir) => { ui.month = dir < 0 ? prevM : nextM }
+		} else if (view === 'week') {
+			const mon = mondayOf(ui.sel)
+			const mons = [isoAdd(mon, -7), mon, isoAdd(mon, 7)]
+			panels = mons.map((m0) => weekPanel(m0, byDay, open, today))
+			titles = mons.map(weekTitle)
+			onGo = (dir) => { ui.sel = isoAdd(ui.sel, dir * 7); ui.month = monthOf(ui.sel) }
+		} else {
+			const ds = [isoAdd(ui.sel, -1), ui.sel, isoAdd(ui.sel, 1)]
+			panels = ds.map((d) => dayPanel(d, byDay, open, today))
+			titles = ds.map(dayTitle)
+			onGo = (dir) => { ui.sel = isoAdd(ui.sel, dir); ui.month = monthOf(ui.sel) }
+		}
+		const title = h('h2', {}, titles[1])
+		const carousel = monthCarousel(panels, title, titles, onGo)
+		const label = { month: ['Vorheriger Monat', 'Nächster Monat'], week: ['Vorherige Woche', 'Nächste Woche'], day: ['Vorheriger Tag', 'Nächster Tag'] }[view]
+		const setView = (v) => { ui.calView = v; if (v === 'month') ui.month = monthOf(ui.sel); renderView() }
+		const selList = byDay[ui.sel] || []
+		const inRange = B.range && first >= monthOf(B.range.from) + '-01' && first <= B.range.to
+		return [
+			h('div', { class: 'dp-sticky' },
+			serviceFilter(),
+			h('div', { class: 'dp-cal-head' },
+				// wie Teams: Heute · ‹ › · Titel ▾ – die Pfeile stehen immer an derselben Stelle
+				h('button', { class: 'dp-btn is-small dp-today', onclick: () => { ui.sel = todayIso(); ui.month = monthOf(ui.sel); renderView() } }, 'Heute'),
+				isLead() && online ? h('button', { class: 'dp-btn is-small is-primary dp-newbtn', title: 'Neuen Termin anlegen', onclick: () => newSheet() }, '+ Neu') : null,
+				h('div', { class: 'dp-navarrows' },
+					h('button', { class: 'dp-icon-btn', 'aria-label': label[0], title: label[0], onclick: () => carousel.go(-1) }, svg(ICON.left)),
+					h('button', { class: 'dp-icon-btn', 'aria-label': label[1], title: label[1], onclick: () => carousel.go(1) }, svg(ICON.right))),
+				h('button', { class: 'dp-titlebtn', title: 'Springen zu …', 'aria-haspopup': 'dialog', onclick: () => jumpSheet(view) }, title, h('span', { class: 'dp-caret', 'aria-hidden': 'true' }, '▾')),
+				h('div', { class: 'dp-seg dp-viewseg', role: 'tablist', 'aria-label': 'Ansicht' }, ...[['month', 'Monat'], ['week', 'Woche'], ['day', 'Tag']].map(([id, l]) =>
+					h('button', { class: view === id ? 'is-active' : '', role: 'tab', 'aria-selected': view === id ? 'true' : 'false', onclick: () => setView(id) }, l))),
+				h('button', { class: 'dp-mine-toggle' + (ui.mine ? ' is-on' : ''), 'aria-pressed': ui.mine ? 'true' : 'false', title: 'Nur Termine zeigen, bei denen ich eingeteilt bin',
+					onclick: () => { ui.mine = !ui.mine; saveUi(); renderView() } }, svg(ICON.me, 16), 'Nur meine')),
+			view === 'month' ? h('div', { class: 'dp-cal dp-cal-wds' }, ...WD.slice(1).map((d) => h('div', { class: 'dp-wd' }, d))) : null),
+			!inRange && !online && !extraEvents[ui.month] ? h('p', { class: 'dp-hint' }, 'Dieser Monat ist nicht offline gespeichert.') : null,
+			carousel.el,
+			view !== 'day' ? legend() : null,
+			view === 'month' ? h('section', { class: 'dp-daylist' },
+				h('div', { class: 'dp-daylist-head' }, h('h3', {}, fmtDayLong(Date.parse(ui.sel + 'T12:00:00Z') / 1000)), selList.length ? viewOptions() : null,
+					feiertag(ui.sel) ? h('span', { class: 'dp-holpill is-fei' }, feiertag(ui.sel)) : null,
+					ferienOf(ui.sel) ? h('span', { class: 'dp-holpill is-fer' }, ferienOf(ui.sel)) : null),
+				selList.length ? selList.map((e) => eventCard(e, { showDate: false, fold: true })) : h('p', { class: 'dp-hint' }, 'Keine Termine an diesem Tag.')) : null,
+			fab(),
+		]
+	}
+	/**
+	 * Monats-Karussell: drei Monate nebeneinander. Beim Ziehen schiebt sich der Nachbarmonat sichtbar herein;
+	 * beim Loslassen gleitet er an seinen Platz (oder federt zurück). Pfeile nutzen dieselbe Bewegung.
+	 */
+	let swipeBlockClick = 0
+	function monthCarousel(panels, titleEl, titles, onGo) {
+		const track = h('div', { class: 'dp-cal-track' }, ...panels)
+		const el = h('div', { class: 'dp-cal-viewport' }, track)
+		let x0 = null, y0 = 0, t0 = 0, dx = 0, mode = null, busy = false
+		const W = () => el.clientWidth || 1
+		const setX = (px, anim) => {
+			track.style.transition = anim ? 'transform .26s cubic-bezier(.2,.8,.2,1)' : 'none'
+			track.style.transform = `translateX(calc(-100% / 3 + ${px}px))`
+		}
+		// Höhe an den jeweils sichtbaren Monat anpassen (5 oder 6 Wochen)
+		const fitHeight = (frac) => {
+			const hs = panels.map((p) => p.offsetHeight)
+			const side = frac < 0 ? hs[2] : hs[0]
+			el.style.height = Math.round(hs[1] + (side - hs[1]) * Math.min(1, Math.abs(frac))) + 'px'
+		}
+		const go = (dir) => {
+			if (busy) return
+			busy = true
+			if (!el.style.height) lockHeight()
+			el.style.transition = 'height .26s'
+			fitHeight(-dir)
+			titleEl.textContent = titles[1 + dir]
+			setX(-dir * W(), true)
+			const done = () => { onGo(dir); renderView() }
+			track.addEventListener('transitionend', done, { once: true })
+			setTimeout(() => { if (busy && document.contains(track)) done() }, 400) // falls transitionend ausbleibt
+		}
+		const lockHeight = () => { el.style.transition = 'none'; el.style.height = panels[1].offsetHeight + 'px'; void el.offsetHeight }
+		// Höhe immer nach dem sichtbaren Monat (sonst bestimmt der höchste Nachbar die Höhe)
+		if (window.ResizeObserver) new ResizeObserver(() => { if (x0 === null && !busy) { el.style.transition = 'none'; el.style.height = panels[1].offsetHeight + 'px' } }).observe(panels[1])
+		el.addEventListener('touchstart', (e) => {
+			if (busy || e.touches.length !== 1) { x0 = null; return }
+			x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); dx = 0; mode = null
+			lockHeight()
+		}, { passive: true })
+		el.addEventListener('touchmove', (e) => {
+			if (x0 === null) return
+			const t = e.touches[0]
+			dx = t.clientX - x0
+			const dy = t.clientY - y0
+			if (!mode && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) mode = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v'
+			if (mode !== 'h') return
+			e.preventDefault()
+			setX(dx, false)
+			fitHeight(dx / W())
+		}, { passive: false })
+		el.addEventListener('touchend', () => {
+			if (x0 === null) return
+			x0 = null
+			if (mode !== 'h') return
+			swipeBlockClick = Date.now()
+			const fast = Math.abs(dx) > 30 && Math.abs(dx) / Math.max(1, Date.now() - t0) > 0.4
+			if (Math.abs(dx) > W() * 0.25 || fast) { busy = false; go(dx < 0 ? 1 : -1); return }
+			el.style.transition = 'height .26s'
+			setX(0, true); fitHeight(0)
+
+		})
+		el.addEventListener('touchcancel', () => { x0 = null; setX(0, true); fitHeight(0) })
+		// Tipp direkt nach dem Wischen nicht als Klick auf einen Tag werten
+		el.addEventListener('click', (e) => { if (Date.now() - swipeBlockClick < 350) { e.stopPropagation(); e.preventDefault() } }, true)
+		return { el, go }
+	}
+	function legend() {
+		const list = services().filter((s) => svcOn(s.id))
+		return h('div', { class: 'dp-legend' },
+			h('span', {}, h('i', { class: 'dp-lg dp-lg-mine' }), 'Mein Dienst'),
+			...list.map((s) => h('span', {}, h('i', { class: 'dp-lg', style: { background: svcColor(s.id) } }), s.name)),
+			h('span', {}, h('i', { class: 'dp-lg dp-lg-open' }), 'Ersatz gesucht'),
+			isManager() ? h('span', {}, h('i', { class: 'dp-lg dp-lg-draft' }), 'Entwurf') : null,
+			h('span', {}, h('i', { class: 'dp-lg dp-lg-off' }), 'abgesagt'),
+			Object.keys(holMaps().fei).length ? h('span', {}, h('i', { class: 'dp-lg dp-lg-fei' }), 'Feiertag') : null,
+			holMaps().fer.length ? h('span', {}, h('i', { class: 'dp-lg dp-lg-fer' }), 'Ferien' + (B.holidays.stateName ? ` (${B.holidays.stateName})` : '')) : null)
+	}
+
+	/** „+ Neu“ / runder Knopf: einzelner oder regelmäßiger Termin */
+	function newSheet() {
+		if (!online) { toast('Offline – Anlegen geht erst wieder mit Verbindung.', true); return }
+		const d = ui.sel || todayIso()
+		openSheet('Neu anlegen',
+			h('button', { class: 'dp-big', onclick: () => { closeSheet(); eventSheet(null, { date: d }) } },
+				h('b', {}, 'Einzelner Termin'), h('span', {}, `am ${fmtIso(d)} (änderbar) – z. B. Konzert, Sondertermin oder eine einzelne Woche`)),
+			h('button', { class: 'dp-big', onclick: () => { closeSheet(); seriesSheet(null) } },
+				h('b', {}, 'Regelmäßiger Termin'), h('span', {}, 'z. B. jeden Sonntag Gottesdienst oder jede Woche Hausmeister')))
+	}
+	/** runder „+“-Knopf am Handy (nur Gesamtverantwortliche) */
+	const fab = () => isLead() && online && !ui.draft ? h('button', { class: 'dp-fab', title: 'Neuen Termin anlegen', 'aria-label': 'Neuen Termin anlegen', onclick: () => newSheet() }, '+') : null
+	async function ensureMonth(month) {
+		if (!B.range || extraEvents[month] || !online) return
+		const first = month + '-01', last = isoAdd(isoAddMonths(first, 1), -1)
+		if (first >= B.range.from && last <= B.range.to) return
+		extraEvents[month] = []
+		try {
+			const { events } = await api('GET', `/events?from=${first}&to=${last}`)
+			extraEvents[month] = events
+			if (ui.tab === 'cal' && ui.month === month) renderView()
+		} catch (e) { delete extraEvents[month] }
+	}
+
+	// ------------------------------------------------------------ Liste
+	function viewList() {
+		const today = todayIso()
+		let evs = allEvents().filter((e) => parts(e.end).iso >= today)
+		const open = openKeys()
+		const incomplete = (e) => partsOf(e).some((p) => { const s = svcById(p.service); return s && Object.keys(assignOf(p)).length < s.positions.length })
+		if (ui.listFilter === 'mine') evs = evs.filter(isMine)
+		if (ui.listFilter === 'open') evs = evs.filter((e) => !e.cancelled && (hasKey(e, open) || incomplete(e)))
+		const out = [h('div', { class: 'dp-sticky' }, serviceFilter(), h('div', { class: 'dp-list-bar' }, h('div', { class: 'dp-seg' }, ...[['all', 'Alle'], ['mine', 'Meine'], ['open', 'Offen']].map(([id, l]) => h('button', {
+			class: ui.listFilter === id ? 'is-active' : '', onclick: () => { ui.listFilter = id; saveUi(); renderView() },
+		}, l))), viewOptions()))]
+		if (!evs.length) out.push(h('p', { class: 'dp-empty' }, 'Keine Termine.'))
+		let month = ''
+		for (const e of evs) {
+			const p = parts(e.start)
+			const key = `${MONTHS[p.m - 1]} ${p.y}`
+			if (key !== month) { month = key; out.push(h('h3', { class: 'dp-month' }, key)) }
+			out.push(eventCard(e, { fold: true }))
+		}
+		out.push(fab())
+		return out
+	}
+
+	/** Ansicht der Termin-Karten: alle Dienste auf-/zuklappen, Namen als Kürzel oder ausgeschrieben */
+	function viewOptions() {
+		const folded = ui.foldAll !== false
+		return h('div', { class: 'dp-viewopts' },
+			h('button', { class: 'dp-btn is-small is-ghost', title: folded ? 'Alle Dienste aufklappen' : 'Alle Dienste zuklappen', 'aria-pressed': folded ? 'false' : 'true',
+				onclick: () => { ui.foldAll = !folded; foldEx.clear(); saveUi(); renderView() } }, folded ? '▾ Alle aufklappen' : '▸ Alle zuklappen'),
+			folded ? h('button', { class: 'dp-btn is-small is-ghost', title: 'Namen im zugeklappten Zustand: Kürzel oder ausgeschrieben (auch Doppelklick auf die Namen)',
+				onclick: () => { ui.nameFull = !ui.nameFull; saveUi(); renderView() } }, ui.nameFull ? 'Namen: voll' : 'Namen: Kürzel') : null)
+	}
+
+	// ------------------------------------------------------------ Meine
+	/** Meine Plätze: [{ev, part, pos}] */
+	function mySlots(evs) {
+		const out = []
+		for (const ev of evs) {
+			for (const part of ev.parts || []) {
+				for (const [p, u] of Object.entries(assignOf(part))) if (u === me()) out.push({ ev, part, pos: +p })
+			}
+		}
+		return out
+	}
+	function viewMe() {
+		const now = Date.now() / 1000
+		const all = [...(B.events || []), ...Object.values(extraEvents).flat()].filter((e, i, a) => a.findIndex((x) => x.id === e.id) === i).sort((a, b) => a.start - b.start)
+		const mine = mySlots(all.filter((e) => !e.cancelled && e.end > now)).filter((x) => x.part.published)
+		const out = []
+		const member = S().myServices.length > 0
+		if (!member && !isManager()) out.push(h('p', { class: 'dp-hint' }, 'Du bist (noch) in keinem Dienst eingetragen.'))
+		if (member) {
+			out.push(h('div', { class: 'dp-mysvc' }, 'Meine Dienste: ', ...S().myServices.map((id) => h('span', { class: 'dp-svc-tag', style: { '--dp-svc': svcColor(id) } }, (svcById(id) || {}).name))))
+			const next = mine[0]
+			if (next) {
+				const s = svcById(next.part.service)
+				const others = Object.entries(assignOf(next.part)).filter(([p]) => +p !== next.pos).map(([p, u]) => nameOf(u) + (s.positions.length > 1 ? ` (${posName(s.id, +p)})` : ''))
+				out.push(h('section', { class: 'dp-hero', style: { '--dp-series': svcColor(s.id) } },
+					h('div', { class: 'dp-hero-k' }, 'Nächster Dienst · ', relDays(next.ev.start)),
+					h('div', { class: 'dp-hero-t' }, next.ev.title),
+					h('div', { class: 'dp-hero-d' }, next.ev.allweek ? fmtWeek(next.ev) : [fmtDayLong(next.ev.start), ', ', fmtTime(next.ev.start), ' Uhr']),
+					h('div', { class: 'dp-hero-s' }, h('span', { class: 'dp-pos' }, slotLabel(s.id, next.pos)), others.length ? ` mit ${others.join(', ')}` : (s.positions.length > 1 ? ' – weitere Plätze noch offen' : '')),
+					h('div', { class: 'dp-row' }, btn('Tauschen …', () => swapSheet(next.ev, s.id, next.pos), 'is-small'))))
+			} else {
+				out.push(h('section', { class: 'dp-hero is-empty' }, h('div', { class: 'dp-hero-t' }, 'Keine anstehenden Dienste')))
+			}
+			out.push(h('h3', { class: 'dp-month' }, `Meine Dienste (${mine.length})`))
+			const rest = [...new Set(mine.slice(1).map((x) => x.ev))]
+			out.push(...(rest.length ? rest.map((e) => eventCard(e, { all: true })) : [h('p', { class: 'dp-hint' }, mine.length ? 'Weitere sind noch nicht eingeplant.' : '')]))
+		}
+		out.push(absenceCard(), holidayCard(), calendarPrefsCard(), notifyCard())
+		return out
+	}
+
+	function absenceCard() {
+		const list = (B.absences || []).filter((a) => !a.to || a.to >= todayIso()).filter((a) => isManager() ? a.uid === me() || ui.allAbs : true)
+		const describe = (a) => {
+			let s = a.to ? (a.from === a.to ? fmtIso(a.from) : `${fmtIso(a.from)} – ${fmtIso(a.to)}`) : `ab ${fmtIso(a.from)}`
+			if (a.weekdays.length) s += ', ' + a.weekdays.map((d) => WD[d]).join(' ')
+			if (a.interval > 1) s += `, jede ${a.interval}. Woche`
+			s += a.timeFrom ? `, ${a.timeFrom}–${a.timeTo} Uhr` : ', ganztägig'
+			return s
+		}
+		return h('section', { class: 'dp-card' },
+			h('div', { class: 'dp-card-head' }, h('h3', {}, 'Wann kann ich nicht?'), btn('+ Eintragen', () => absenceSheet(), 'is-small is-primary')),
+			h('p', { class: 'dp-hint' }, 'Gilt für alle Dienste.'),
+			isManager() ? h('label', { class: 'dp-switch' }, h('input', { type: 'checkbox', checked: !!ui.allAbs, onchange: (e) => { ui.allAbs = e.target.checked; renderView() } }), h('span', {}, 'Alle Personen zeigen')) : null,
+			list.length ? h('ul', { class: 'dp-list' }, ...list.map((a) => h('li', {},
+				h('span', { class: 'dp-grow' }, isManager() && a.uid !== me() ? h('strong', {}, a.name + ': ') : null, describe(a), a.note ? h('em', {}, ' – ' + a.note) : null),
+				btn('Löschen', () => act(() => api('DELETE', '/absences/' + a.id), 'Gelöscht'), 'is-small is-ghost'))))
+				: h('p', { class: 'dp-hint' }, 'Nichts eingetragen.'))
+	}
+
+	function absenceSheet() {
+		const people = Object.entries(S().people || {}).sort((a, b) => a[1].localeCompare(b[1], 'de'))
+		if (!people.find(([u]) => u === me())) people.unshift([me(), S().meName])
+		const who = h('select', {}, ...people.map(([u, n]) => h('option', { value: u }, n)))
+		who.value = me()
+		const from = h('input', { type: 'date', value: todayIso() })
+		const to = h('input', { type: 'date' })
+		const days = [1, 2, 3, 4, 5, 6, 7].map((d) => h('input', { type: 'checkbox', value: d }))
+		const interval = h('select', {}, ...[1, 2, 3, 4].map((n) => h('option', { value: n }, n === 1 ? 'jede Woche' : `jede ${n}. Woche`)))
+		const tf = h('input', { type: 'time' }), tt = h('input', { type: 'time' })
+		const note = h('input', { type: 'text', placeholder: 'z. B. Spätschicht, Urlaub' })
+		const preset = (f, t, d, a, b, n) => { from.value = f; to.value = t; days.forEach((c) => { c.checked = d.includes(+c.value) }); tf.value = a; tt.value = b; note.value = n }
+		const mon = (() => { const t = todayIso(); const wd = (new Date(t + 'T12:00:00Z').getUTCDay() + 6) % 7; return isoAdd(t, 7 - wd) })()
+		openSheet('Abwesenheit eintragen',
+			h('div', { class: 'dp-chips' },
+				h('button', { class: 'dp-chipbtn', onclick: () => preset(mon, isoAdd(mon, 4), [1, 2, 3, 4, 5], '13:00', '23:00', 'Spätschicht') }, 'Spätschicht nächste Woche'),
+				h('button', { class: 'dp-chipbtn', onclick: () => preset(todayIso(), isoAdd(todayIso(), 13), [], '', '', 'Urlaub') }, 'Urlaub 2 Wochen')),
+			h('div', { class: 'dp-form' },
+				isManager() ? field('Person', who, 'is-wide') : null,
+				field('Von', from), field('Bis (leer = unbegrenzt)', to),
+				field('Nur an diesen Tagen (leer = alle)', h('div', { class: 'dp-days' }, ...days.map((c, i) => h('label', {}, c, h('span', {}, WD[i + 1])))), 'is-wide'),
+				field('Rhythmus', interval), field('Uhrzeit von (leer = ganzer Tag)', tf), field('bis', tt), field('Notiz', note, 'is-wide')),
+			h('div', { class: 'dp-row-end' }, btn('Eintragen', async () => {
+				const r = await act(() => api('POST', '/absences', {
+					uid: isManager() ? who.value : '', from: from.value, to: to.value || null,
+					weekdays: days.filter((c) => c.checked).map((c) => +c.value), interval: +interval.value,
+					timeFrom: tf.value || null, timeTo: tt.value || null, note: note.value,
+				}), 'Eingetragen')
+				if (!r) return
+				closeSheet()
+				// eigene Abwesenheit: Dienste in dieser Zeit zeigen, damit man gleich abgeben/tauschen kann
+				if (!isManager() || who.value === me()) absenceConflicts(from.value, to.value || null, days.filter((c) => c.checked).map((c) => +c.value), tf.value || null, tt.value || null)
+			}, 'is-primary')))
+	}
+
+	/** Nach dem Eintragen einer Abwesenheit: eigene freigegebene Dienste, die in diese Zeit fallen */
+	function absenceConflicts(from, to, weekdays, tf, tt) {
+		const until = to || isoAdd(from, 366)
+		const hit = []
+		for (const e of allEvents()) {
+			if (e.cancelled) continue
+			const ds = e.allweek ? [...Array(7)].map((_, i) => isoAdd(parts(e.start).iso, i)) : [parts(e.start).iso]
+			const days = ds.filter((d) => d >= from && d <= until && (!weekdays.length || weekdays.includes(((new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1)))
+			if (!days.length) continue
+			if (tf && tt && !e.allweek && !(fmtTime(e.start) < tt && fmtTime(e.end) > tf)) continue
+			for (const p of e.parts || []) {
+				if (!p.published) continue
+				for (const [pos, u] of Object.entries(assignOf(p))) if (u === me()) hit.push({ e, sid: p.service, pos: +pos })
+			}
+		}
+		if (!hit.length) return
+		openSheet('Du bist in dieser Zeit eingeteilt',
+			h('p', { class: 'dp-hint' }, 'Bitte gib diese Dienste ab oder frag jemanden – sonst bleibt der Platz bei dir.'),
+			h('ul', { class: 'dp-list' }, ...hit.map(({ e, sid, pos }) => h('li', {},
+				h('span', { class: 'dp-grow' }, h('b', {}, slotLabel(sid, pos)), ' – ', whenTxt(e)),
+				btn('Tauschen …', () => { closeSheet(); swapSheet(e, sid, pos) }, 'is-small')))))
+	}
+
+	function holidayCard() {
+		const p = B.holidayPrefs
+		if (!p) return null
+		const states = Object.entries(p.states)
+		const sel = h('select', {},
+			h('option', { value: 'default' }, 'Wie voreingestellt' + (p.default ? ` (${p.states[p.default]})` : ' (keins)')),
+			...states.map(([k, n]) => h('option', { value: k }, n)),
+			h('option', { value: 'none' }, 'Keins – nichts anzeigen'))
+		sel.value = p.state
+		const fei = h('input', { type: 'checkbox', checked: p.feiertage })
+		const fer = h('input', { type: 'checkbox', checked: p.ferien })
+		return h('section', { class: 'dp-card' },
+			h('h3', {}, 'Feiertage & Ferien'),
+			h('div', { class: 'dp-form' }, field('Bundesland', sel, 'is-wide')),
+			h('label', { class: 'dp-switch' }, fei, h('span', {}, 'Feiertage zeigen')),
+			h('label', { class: 'dp-switch' }, fer, h('span', {}, 'Schulferien zeigen')),
+			h('p', { class: 'dp-hint' }, 'Nur zur Anzeige im Kalender – die Einteilung ändert sich dadurch nicht.'),
+			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
+				const r = await act(() => api('POST', '/holidays', { state: sel.value, feiertage: fei.checked, ferien: fer.checked }), 'Gespeichert')
+				if (r) { B.holidayPrefs = r.prefs; B.holidays = r.holidays; renderView() }
+			}, 'is-small')))
+	}
+
+	function calendarPrefsCard() {
+		if (!S().myServices.length) return null
+		const { prefs, calendars } = B.myCalendar
+		const read = h('input', { type: 'checkbox', checked: prefs.read })
+		const write = h('input', { type: 'checkbox', checked: prefs.write })
+		const chosen = prefs.ids === null ? calendars.filter((c) => c.default).map((c) => c.id) : prefs.ids
+		const boxes = calendars.map((c) => ({ c, el: h('input', { type: 'checkbox', checked: chosen.includes(c.id) }) }))
+		return h('section', { class: 'dp-card' },
+			h('h3', {}, 'Mein Kalender'),
+			h('label', { class: 'dp-switch' }, read, h('span', {}, 'Termine aus meinem Kalender berücksichtigen')),
+			calendars.length ? h('div', { class: 'dp-chips' }, ...boxes.map(({ c, el }) => h('label', { class: 'dp-chipbtn' }, el, c.color ? h('i', { class: 'dp-dot', style: { background: c.color } }) : null, c.name))) : null,
+			h('p', { class: 'dp-hint' }, 'Es zählen nur die Zeiten. Termine mit „frei“ zählen nicht, ganztägige blockieren den Tag.'),
+			h('label', { class: 'dp-switch' }, write, h('span', {}, 'Meine Dienste in den Kalender „Dienstplan“ eintragen')),
+			h('div', { class: 'dp-row-end' }, btn('Speichern', () => act(() => api('POST', '/mycalendar', { read: read.checked, write: write.checked, ids: boxes.filter((b) => b.el.checked).map((b) => b.c.id) }), 'Gespeichert'), 'is-small')))
+	}
+
+	function notifyCard() {
+		const p = B.notify
+		const mail = h('input', { type: 'checkbox', checked: p.mail })
+		const list = p.reminders.slice()
+		const chips = h('div', { class: 'dp-chips' })
+		const text = (m) => (REMINDERS.find((r) => r[0] === m) || [m, m + ' Minuten'])[1] + ' vorher'
+		const draw = () => chips.dpFill(...(list.length ? list.map((m, i) => h('span', { class: 'dp-chipbtn' }, text(m),
+			h('button', { class: 'dp-x', 'aria-label': 'Entfernen', onclick: () => { list.splice(i, 1); draw() } }, '×'))) : [h('span', { class: 'dp-hint' }, 'Keine Erinnerung')]))
+		draw()
+		const add = h('select', {}, h('option', { value: '' }, '+ Erinnerung …'), ...REMINDERS.map(([m, t]) => h('option', { value: m }, t + ' vorher')))
+		add.addEventListener('change', () => { const m = +add.value; if (m && !list.includes(m)) { list.push(m); list.sort((a, b) => a - b); draw() } add.value = '' })
+		return h('section', { class: 'dp-card' },
+			h('h3', {}, 'Benachrichtigungen'),
+			h('p', { class: 'dp-hint' }, 'Nextcloud-Benachrichtigung bei neuem Plan, Änderungen, Tauschanfragen und „Ersatz gesucht“ – für alle deine Dienste.'),
+			h('label', { class: 'dp-switch' }, mail, h('span', {}, 'Zusätzlich per E-Mail' + (p.email ? ` (${p.email})` : ''))),
+			p.email ? null : h('p', { class: 'dp-warn-text' }, 'In deinem Nextcloud-Profil ist keine E-Mail-Adresse eingetragen.'),
+			h('div', { class: 'dp-sub' }, 'Erinnerung vor dem Dienst'), chips, add,
+			h('div', { class: 'dp-row-end' }, btn('Speichern', () => act(() => api('POST', '/mynotify', { mail: mail.checked, reminders: list }), 'Gespeichert'), 'is-small')))
+	}
+
+	// ------------------------------------------------------------ Anfragen
+	const whenTxt = (e) => e ? `${fmtWhen(e)} (${e.title})` : ''
+	function viewRequests() {
+		const sw = B.swaps
+		const out = []
+		const card = (title, items, empty) => h('section', { class: 'dp-card' }, h('h3', {}, title), items.length ? h('ul', { class: 'dp-list' }, ...items) : h('p', { class: 'dp-hint' }, empty))
+		out.push(card('An mich', sw.incoming.map((s) => h('li', { class: 'dp-req' },
+			h('div', { class: 'dp-grow' }, h('strong', {}, s.fromName), s.kind === 'trade'
+				? ` möchte tauschen: Du übernimmst „${s.label}“ am ${whenTxt(s.event)}, dafür übernimmt ${s.fromName} deinen Dienst „${s.otherLabel}“ am ${whenTxt(s.otherEvent)}.`
+				: ` fragt: Übernimmst du „${s.label}“ am ${whenTxt(s.event)}?`, s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
+			h('div', { class: 'dp-row' }, btn('Ablehnen', () => act(() => api('POST', `/swaps/${s.id}/answer`, { accept: false }), 'Abgelehnt'), 'is-small'),
+				btn('Annehmen', () => act(() => api('POST', `/swaps/${s.id}/answer`, { accept: true }), 'Übernommen'), 'is-small is-primary')))), 'Keine offenen Anfragen.'))
+		out.push(card('Ersatz gesucht', sw.openSlots.map((s) => {
+			const blocked = (s.problems || []).length
+			return h('li', { class: 'dp-req' }, h('div', { class: 'dp-grow' }, h('span', { class: 'dp-tag dp-tag-open' }, 'Ersatz gesucht'), ` „${s.label}“ am ${whenTxt(s.event)} – von ${s.fromName}`,
+				blocked ? h('div', { class: 'dp-hint' }, 'Du kannst nicht: ' + s.problems.join(' ')) : null, s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
+			blocked ? null : btn('Übernehmen', () => act(() => api('POST', `/swaps/${s.id}/take`, {}), 'Dienst übernommen'), 'is-small is-primary'))
+		}), 'Zurzeit wird in deinen Diensten kein Ersatz gesucht.'))
+		out.push(card('Von mir', sw.outgoing.map((s) => h('li', { class: 'dp-req' }, h('div', { class: 'dp-grow' }, s.kind === 'open'
+			? `Du hast „${s.label}“ am ${whenTxt(s.event)} abgegeben – Ersatz wird gesucht.`
+			: `Anfrage an ${s.toName}: „${s.label}“ am ${whenTxt(s.event)}${s.kind === 'trade' ? ' (Tausch gegen „' + s.otherLabel + '“ am ' + whenTxt(s.otherEvent) + ')' : ''} – wartet.`, s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
+		btn('Zurückziehen', () => act(() => api('POST', `/swaps/${s.id}/cancel`, {}), 'Zurückgezogen'), 'is-small'))), 'Keine eigenen Anfragen.'))
+		if (isManager()) {
+			out.push(card('Verlauf (14 Tage, deine Dienste)', sw.all.map((s) => h('li', {}, h('span', { class: 'dp-tag ' + (s.status === 'done' ? 'dp-tag-ok' : s.status === 'open' ? 'dp-tag-open' : 'dp-tag-off') }, STATUS[s.status] || s.status),
+				h('span', { class: 'dp-grow' }, ' ', s.kind === 'open' ? `${s.fromName} hat „${s.label}“ am ${whenTxt(s.event)} abgegeben` : `${s.fromName} → ${s.toName}: „${s.label}“ am ${whenTxt(s.event)}`,
+					s.status === 'done' && s.kind === 'open' ? ` – übernommen von ${s.decidedByName}` : '', s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
+				s.status === 'open' ? btn('Zurückziehen', () => act(() => api('POST', `/swaps/${s.id}/cancel`, {}), 'Zurückgezogen'), 'is-small is-ghost') : null)), 'Nichts in den letzten 14 Tagen.'))
+		}
+		return out
+	}
+
+	async function swapSheet(ev, sid, p) {
+		if (!online) { toast('Offline – Tauschen geht erst wieder mit Verbindung.', true); return }
+		const body = openSheet(`Dein Dienst: ${slotLabel(sid, p)} – ${ev.allweek ? fmtWeek(ev) : fmtDay(ev.start)}`, h('p', { class: 'dp-hint' }, 'Lade Möglichkeiten …'))
+		let options
+		try { ({ options } = await api('GET', `/swaps/options?eventId=${ev.id}&serviceId=${sid}&position=${p}`)) } catch (e) { toast(e.message, true); closeSheet(); return }
+		const note = h('input', { type: 'text', placeholder: 'Nachricht (optional)' })
+		const send = async (b, msg) => { const r = await act(() => api('POST', '/swaps', Object.assign({ eventId: ev.id, serviceId: sid, position: p, note: note.value }, b)), msg); if (r) closeSheet() }
+		body.querySelector('.dp-sheet-body').dpFill(
+			field('Nachricht', note, 'is-wide'),
+			h('button', { class: 'dp-big', onclick: async () => { if (await ask('Dienst abgeben?', `Der Platz wird frei. Alle aus „${(svcById(sid) || {}).name}“, die passen, werden benachrichtigt und können ihn übernehmen.`, 'Abgeben', true)) send({ kind: 'open' }, 'Dienst abgegeben – Ersatz wird gesucht') } },
+				h('strong', {}, '✋ Ich kann nicht – Dienst abgeben'), h('span', {}, 'Alle Passenden sehen „Ersatz gesucht“')),
+			h('div', { class: 'dp-sub' }, 'Oder jemanden direkt fragen'),
+			options.length ? h('ul', { class: 'dp-list' }, ...options.map((o) => {
+				if (o.problems.length) return h('li', { class: 'is-muted' }, h('span', { class: 'dp-grow' }, o.name), h('small', {}, o.problems[0]))
+				const sel = o.trades.length ? h('select', { class: 'dp-small-sel' }, h('option', { value: '' }, 'Tauschen …'), ...o.trades.map((t) => h('option', { value: [t.eventId, t.serviceId, t.position].join(':') }, `${fmtDay(t.start)} ${t.title} (${t.label})`))) : null
+				if (sel) sel.addEventListener('change', () => { if (sel.value) { const [e, s2, q] = sel.value.split(':'); send({ kind: 'trade', to: o.uid, otherEventId: +e, otherServiceId: +s2, otherPosition: +q }, 'Tauschanfrage gesendet') } })
+				return h('li', {}, h('span', { class: 'dp-grow' }, o.name), sel, btn('Übernehmen?', () => send({ kind: 'ask', to: o.uid }, 'Anfrage gesendet'), 'is-small'))
+			})) : h('p', { class: 'dp-hint' }, 'Niemand sonst im Dienst.'))
+	}
+
+	async function candidateSheet(ev, sid, p, current, onBack = null) {
+		const body = openSheet(`${slotLabel(sid, p)} – ${fmtWhen(ev)}`, h('p', { class: 'dp-hint' }, 'Lade Vorschläge …'))
+		if (onBack) sheetBack(onBack)
+		const sb = body.querySelector('.dp-sheet-body')
+		// Wochendienst: Standard nur dieser Termin, auf Wunsch alle Termine der Woche
+		const load = async (week) => {
+			let candidates, weekCount = 1
+			try { ({ candidates, weekCount = 1 } = await api('GET', `/candidates?eventId=${ev.id}&serviceId=${sid}&position=${p}&week=${week ? 1 : 0}`)) } catch (e) { toast(e.message, true); onBack ? onBack() : closeSheet(); return }
+			const msg = week ? 'Für die ganze Woche gespeichert' : 'Gespeichert'
+			const set = async (uid) => {
+				if (onBack) { busy(true); try { await api('POST', '/assign', { eventId: ev.id, serviceId: sid, position: p, uid, week }); toast(msg) } catch (e) { toast(e.message, true) } finally { busy(false) } onBack(); return }
+				const r = await act(() => api('POST', '/assign', { eventId: ev.id, serviceId: sid, position: p, uid, week }), msg); if (r) closeSheet()
+			}
+			const weekBox = isWeekSvc(sid) && !ev.allweek && weekCount > 1 ? h('input', { type: 'checkbox', checked: week }) : null
+			if (weekBox) weekBox.addEventListener('change', () => load(weekBox.checked))
+			sb.dpFill(
+				onBack ? h('button', { class: 'dp-link dp-back', onclick: () => onBack() }, '‹ Zurück zur Übersicht') : null,
+				weekBox ? h('label', { class: 'dp-switch dp-weekscope' }, weekBox, h('span', {}, `Für alle ${weekCount} Termine dieser Woche`)) : null,
+				weekBox ? h('p', { class: 'dp-hint dp-switch-hint' }, week ? 'Die Auswahl gilt für die ganze Woche.' : 'Ohne Haken ändert sich nur dieser Termin – die übrigen Termine der Woche bleiben, wie sie sind.') : null,
+				current ? h('button', { class: 'dp-big', onclick: () => set('') }, h('strong', {}, 'Platz leeren'), h('span', {}, 'derzeit: ' + nameOf(current))) : null,
+				candidates.length ? null : h('p', { class: 'dp-hint' }, 'Dieser Dienst hat noch keine Mitglieder (Mehr → Dienste).'),
+				h('ul', { class: 'dp-list dp-pick' }, ...candidates.filter((c) => c.uid !== current).map((c) => {
+					const bad = !c.available || c.violations.length
+					return h('li', { class: bad ? 'is-muted is-warn' : '' }, h('button', { class: 'dp-pick-btn', onclick: () => set(c.uid) },
+						h('span', { class: 'dp-grow' }, c.name, c.experienced ? '' : h('em', {}, ' (Neuling)')),
+						h('small', {}, !c.available ? '⚠ ' + (c.reason || 'kann nicht') : (c.violations.length ? '⚠ ' + c.violations[0] : `bisher ${c.count} Dienst${c.count === 1 ? '' : 'e'}`))))
+				})))
+		}
+		await load(false)
+	}
+
+	function eventSheet(ev, preset = {}) {
+		const isNew = !ev
+		ev = ev || { id: 0, title: 'Gottesdienst', start: 0, end: 0, note: '', series: null, cancelled: false, parts: [] }
+		const d = ev.start ? parts(ev.start).iso : (preset.date || ui.sel || todayIso())
+		const title = h('input', { type: 'text', value: ev.title })
+		const date = h('input', { type: 'date', value: d })
+		const st = h('input', { type: 'time', value: ev.start ? fmtTime(ev.start) : (preset.start || '10:00') })
+		const en = h('input', { type: 'time', value: ev.end ? fmtTime(ev.end) : (preset.end || '11:00') })
+		const note = h('input', { type: 'text', value: ev.note || '', placeholder: 'optional' })
+		linkTimes(st, en)
+		const week = h('input', { type: 'checkbox', checked: !!ev.allweek })
+		const fSt = field('Beginn', st), fEn = field('Ende', en)
+		const fDate = field(ev.allweek ? 'Woche ab (Montag)' : 'Datum', date)
+		const syncWeek = () => { fSt.hidden = fEn.hidden = week.checked; fDate.firstChild.textContent = week.checked ? 'Ein Tag der Woche' : 'Datum' }
+		week.addEventListener('change', syncWeek); syncWeek()
+		const col = colorPicker(ev.color, seriesColor(Object.assign({}, ev, { color: null })))
+		const current = (ev.parts || []).map((p) => p.service)
+		// neuer Termin mit Uhrzeit: Wochendienste (Einteilung je Woche) nicht vorwählen
+		const pick = servicePicker(isNew ? (svcAll() ? services().map((s) => s.id) : ui.svcs.slice()).filter((id) => preset.allweek || !isWeekSvc(id)) : current)
+		// neuer Termin: nur anlegen – oder anlegen, gleich einteilen und im Kalender ansehen (Leiste mit „Freigeben“)
+		const createEvent = async (withPlan) => {
+			const body = { id: 0, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), scope: 'one' }
+			const r = await act(() => api('POST', '/events', body), withPlan ? null : 'Angelegt')
+			if (!r) return
+			closeSheet()
+			if (!withPlan) return
+			const p = await act(() => api('POST', '/plan/propose', { from: date.value, to: date.value, services: body.services, events: [r.id], keepManual: true }), 'Angelegt – Vorschlag erstellt')
+			if (!p) { toast('Termin angelegt, aber kein Vorschlag möglich – bitte unter „Planen“ einteilen.', true); return }
+			ui.draft = r.id; ui.draftScroll = true
+			ui.sel = date.value; ui.month = monthOf(date.value)
+			if (ui.tab !== 'cal') go('cal'); else renderView()
+		}
+		openSheet(isNew ? 'Einzelnen Termin anlegen' : 'Termin bearbeiten',
+			h('div', { class: 'dp-form' }, field('Titel', title, 'is-wide'),
+				h('label', { class: 'dp-switch is-wide' }, week, h('span', {}, 'Ganze Woche (Mo–So, ohne Uhrzeit) – z. B. Wochendienst')),
+				fDate, fSt, fEn, field('Hinweis', note, 'is-wide'),
+				field('Welche Dienste werden gebraucht?', pick.el, 'is-wide'),
+				field(ev.series !== null ? 'Farbe („A“ = Farbe des regelmäßigen Termins)' : 'Farbe', col.el, 'is-wide')),
+			!isNew ? h('p', { class: 'dp-hint' }, 'Wird ein Dienst abgewählt, geht dessen Einteilung für diesen Termin verloren.') : null,
+			!isNew && ev.series !== null ? h('p', { class: 'dp-hint' }, 'Termin aus einem regelmäßigen Termin – statt Löschen „Absagen“ verwenden.') : null,
+			h('div', { class: 'dp-row-end' },
+				!isNew && ev.series === null ? btn('Löschen', async () => { if (await ask('Termin löschen?', `„${ev.title}“ (${fmtWhen(ev)}) endgültig löschen?`, 'Löschen', true)) act(() => api('DELETE', '/events/' + ev.id), 'Gelöscht') }, 'is-danger') : null,
+				!isNew ? btn(ev.cancelled ? 'Findet statt' : 'Absagen', async () => { const r = await act(() => api('POST', '/events', { id: ev.id, cancelled: !ev.cancelled }), ev.cancelled ? 'Wieder aktiv' : 'Abgesagt'); if (r) closeSheet() }) : null,
+				isNew ? btn('Anlegen', () => createEvent(false)) : null,
+				isNew ? btn('Anlegen + Vorschlag', () => createEvent(true), 'is-primary', { title: 'Termin anlegen, gleich einteilen (Entwurf) und im Kalender ansehen – dann freigeben' }) : null,
+				isNew ? null : btn('Speichern', async () => {
+					const body = { id: ev.id, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), scope: 'one' }
+					// Termin aus einer Reihe: fragen, für welche Termine die Änderung gilt (wie in Outlook)
+					if (!isNew && ev.series !== null) {
+						const same = (a, b) => JSON.stringify(a.slice().sort()) === JSON.stringify(b.slice().sort())
+						const changed = title.value !== ev.title || date.value !== d || (!ev.allweek && (st.value !== fmtTime(ev.start) || en.value !== fmtTime(ev.end)))
+							|| (col.get() || null) !== (ev.color || null) || !same(pick.get(), current)
+						if (changed) {
+							const moved = date.value !== d
+							const scope = await choose('Regelmäßigen Termin ändern', `„${ev.title}“ gehört zu einer Reihe. Für welche Termine soll die Änderung gelten?` + (moved ? ' Ein anderes Datum verschiebt bei mehreren Terminen jeden um gleich viele Tage.' : ''),
+								[['one', 'Nur dieser Termin'], ['following', 'Dieser und alle folgenden'], ['all', 'Alle Termine der Reihe', 'is-primary']])
+							if (!scope) { eventSheet(Object.assign({}, ev, { title: title.value, note: note.value })); return }
+							body.scope = scope
+						}
+					}
+					const r = await act(() => api('POST', '/events', body), body.scope === 'one' ? 'Gespeichert' : 'Gespeichert – für mehrere Termine')
+					if (r) closeSheet()
+				}, 'is-primary')))
+	}
+
+	// ------------------------------------------------------------ Mehr
+	function viewMore() {
+		const tabs = []
+		if (isManager()) tabs.push(['plan', 'Planen'])
+		if (isLead()) tabs.push(['events', 'Termine'])
+		if (isManager()) tabs.push(['services', 'Dienste'])
+		if (isManager()) tabs.push(['settings', 'Einstellungen'])
+		tabs.push(['print', 'Drucken'])
+		tabs.push(['app', 'App'])
+		if (!tabs.find((t) => t[0] === ui.moreTab)) ui.moreTab = tabs[0][0]
+		const fn = { plan: morePlan, events: moreEvents, services: moreServices, settings: moreSettings, print: morePrint, app: moreApp }[ui.moreTab]
+		// Reiterleiste (Planen, Termine, Dienste …) bleibt beim Scrollen oben stehen
+		return [tabs.length > 1 ? h('div', { class: 'dp-sticky dp-more-tabs' }, h('div', { class: 'dp-seg dp-seg-scroll' }, ...tabs.map(([id, l]) => h('button', { class: ui.moreTab === id ? 'is-active' : '', onclick: () => { ui.moreTab = id; saveUi(); renderView(); window.scrollTo(0, 0); root.scrollTop = 0 } }, l)))) : null, fn()].flat()
+	}
+
+	function morePlan() {
+		const mine = managedSvcs()
+		if (!mine.length) return h('p', { class: 'dp-hint' }, isLead() ? 'Noch keine Dienste – unter „Dienste“ anlegen.' : 'Du bist für keinen Dienst verantwortlich.')
+		const from = h('input', { type: 'date', value: ui.planFrom || todayIso(), onchange: (e) => { ui.planFrom = e.target.value } })
+		const to = h('input', { type: 'date', value: ui.planTo || isoAddMonths(todayIso(), 3), onchange: (e) => { ui.planTo = e.target.value } })
+		const remembered = (ui.planSvcs || []).filter((id) => canSvc(id))
+		const pick = servicePicker(remembered.length ? remembered : (!svcAll() && ui.svcs.some(canSvc) ? ui.svcs.filter(canSvc) : mine.map((s) => s.id)), mine)
+		pick.el.addEventListener('change', () => { ui.planSvcs = pick.get() })
+		const drafts = {}
+		for (const e of allEvents()) for (const p of e.parts || []) if (!p.published && !e.cancelled && canSvc(p.service)) drafts[p.service] = (drafts[p.service] || 0) + 1
+		const draftTxt = Object.entries(drafts).map(([sid, n]) => `${(svcById(sid) || {}).name}: ${n}`).join(' · ')
+		const chosen = () => { const s = pick.get(); if (!s.length) toast('Bitte mindestens einen Dienst wählen.', true); return s }
+		const names = (ids) => ids.map((id) => (svcById(id) || {}).name).join(', ')
+		return [h('section', { class: 'dp-card' },
+			h('h3', {}, 'Plan erstellen'),
+			h('p', { class: 'dp-hint' }, draftTxt ? `Entwürfe (nur Verantwortliche sehen sie, gestrichelt im Kalender) – ${draftTxt}` : 'Keine Entwürfe. Neue Termine aus regelmäßigen Terminen entstehen automatisch für 6 Monate.'),
+			field('Dienste', pick.el, 'is-wide'),
+			h('div', { class: 'dp-form' }, field('Von', from), field('Bis', to)),
+			h('div', { class: 'dp-row-end' },
+				btn('Vorschlag erstellen', async () => {
+					const s = chosen(); if (!s.length) return
+					// Entwürfe, schon Freigegebenes (künftig) und von Hand gesetzte Plätze zählen → passend fragen
+					let manualDraft = 0, manualAll = 0, pub = 0, drafts = 0
+					try {
+						const { events } = await api('GET', `/events?from=${from.value}&to=${to.value}`)
+						const now = Date.now() / 1000
+						for (const e of events) for (const p of e.parts || []) {
+							if (!s.includes(p.service) || e.cancelled) continue
+							const m = Object.keys(p.manual || {}).length
+							if (p.published) { if (e.start > now) { pub++; manualAll += m } } else { drafts++; manualDraft += m; manualAll += m }
+						}
+					} catch (e) { /* ohne Zählung weiter */ }
+					// immer wählbar: nur Entwürfe – oder alles, auch schon Freigegebenes
+					const c = await choose('Neu einteilen', `„${names(s)}“ vom ${fmtIso(from.value)} bis ${fmtIso(to.value)}: ${drafts} Entwurf-Teil(e), ${pub} schon freigegeben.`
+						+ ' Beim Einteilen zählen Abwesenheiten, Kalender-Termine der Personen, andere Dienste und alle Regeln.',
+						[['drafts', `Nur Entwürfe neu einteilen (${drafts})`, pub ? '' : 'is-primary'],
+							['all', `Alles neu einteilen (${drafts + pub}) – Freigegebenes wird wieder Entwurf`, pub ? 'is-primary' : ''],
+							['', 'Abbrechen', 'is-ghost']])
+					if (!c) return
+					const includePublished = c === 'all' && pub > 0
+					const manual = includePublished ? manualAll : manualDraft
+					let keepManual = false
+					if (manual) {
+						const c = await choose('Neu einteilen', `${manual} Platz/Plätze sind von Hand gesetzt (🔒). Sollen sie bleiben?`,
+							[['keep', 'Behalten – Rest neu verteilen', 'is-primary'], ['all', 'Alles neu verteilen', ''], ['', 'Abbrechen', 'is-ghost']])
+						if (!c) return
+						keepManual = c === 'keep'
+					}
+					const r = await act(() => api('POST', '/plan/propose', { from: from.value, to: to.value, services: s, keepManual, includePublished }))
+					if (r && r.unpublished) toast(`${r.unpublished} Termin-Teil(e) neu eingeteilt – bitte prüfen und freigeben`)
+					if (r) planOverview(from.value, to.value, s, r)
+				}),
+				btn('Übersicht', () => { const s = chosen(); if (s.length) planOverview(from.value, to.value, s, null) }, '', { offlineOk: false }),
+				btn('Freigeben', async () => {
+					const s = chosen(); if (!s.length) return
+					if (!await ask('Plan freigeben', `„${names(s)}“ vom ${fmtIso(from.value)} bis ${fmtIso(to.value)} freigeben? Alle Eingeteilten werden benachrichtigt.`, 'Freigeben')) return
+					const r = await act(() => api('POST', '/plan/publish', { from: from.value, to: to.value, services: s }))
+					if (r) toast(r.parts ? `${r.parts} Einteilung(en) freigegeben` : 'Es gab nichts freizugeben')
+				}, 'is-primary'),
+				btn('🖨 Drucken / PDF', () => { const s = pick.get(); printOpen(from.value, to.value, true, s.length === 1 ? s[0] : null) }, '', { offlineOk: false }))),
+		isLead() ? h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Einzelner Termin'), btn('+ Anlegen', () => eventSheet(null), 'is-small is-primary')),
+			h('p', { class: 'dp-hint' }, 'Für besondere Termine außerhalb der regelmäßigen. Termine bearbeiten: im Kalender auf den Tag tippen → „Bearbeiten“.')) : null]
+	}
+
+	/**
+	 * Übersicht nach „Vorschlag erstellen“ – umschaltbar Kalender / Wochen × Personen / Liste.
+	 * Platz antippen = Person wählen (mit Hinweisen), am Rechner Namen auf einen anderen Platz ziehen = tauschen.
+	 * Von Hand gesetzte Plätze tragen ein 🔒.
+	 */
+	async function planOverview(from, to, sids, result) {
+		const panel = openSheet('Übersicht des Plans', h('p', { class: 'dp-hint' }, 'Lade …'))
+		panel.classList.add('is-full')
+		const bodyEl = panel.querySelector('.dp-sheet-body')
+		const footEl = h('div', { class: 'dp-ov-foot' })
+		panel.append(footEl)
+		const sel = new Set(sids.map(Number))
+		// Plätze auswählen (z. B. bei Tontechnik nur „Aufnahme“) – leer = alle Plätze; gemerkt
+		const posSel = new Set((ui.ovPos || []).filter((k) => sel.has(+k.split(':')[0]) && (svcById(+k.split(':')[0]) || { positions: [] }).positions.length > 1))
+		const posOn = (sid, pos) => { const s = svcById(sid) || { positions: [] }; if (s.positions.length < 2) return true; const any = [...posSel].some((k) => +k.split(':')[0] === +sid); return !any || posSel.has(sid + ':' + pos) }
+		const posList = (p) => (svcById(p.service) || { positions: [] }).positions.map((_, i) => i + 1).filter((pos) => posOn(p.service, pos))
+		let events = []
+		const reopen = async () => { await planOverview(from, to, sids, null); refresh(true) }
+		const load = async () => {
+			busy(true)
+			try { events = (await api('GET', `/events?from=${from}&to=${to}`)).events } catch (e) { toast(e.message, true); closeSheet(); return false } finally { busy(false) }
+			return true
+		}
+		if (!await load()) return
+		const tab = () => ui.ovTab || 'cal'
+		let dragSrc = null
+		// ein Platz (Name) – antippen: auswählen, ziehen: tauschen
+		const slotEl = (ev, p, pos) => {
+			const s = svcById(p.service) || { positions: [] }
+			const uid = assignOf(p)[pos] || null
+			const manual = !!(p.manual || {})[pos]
+			const role = s.positions.length > 1 ? s.positions[pos - 1] : s.name
+			const el = h('button', {
+				class: 'dp-ovs' + (uid ? '' : ' is-open') + (manual ? ' is-manual' : '') + (uid === me() ? ' is-me' : ''),
+				style: { '--dp-svc': slotColor(p.service, pos) }, draggable: 'true',
+				title: `${s.name}${s.positions.length > 1 ? ' · ' + role : ''}: ${uid ? nameOf(uid) : 'offen'}${manual ? ' (von Hand gesetzt)' : ''} – antippen: Termin öffnen, ziehen: tauschen`,
+				onclick: (e) => { e.stopPropagation(); openEv(ev) },
+			}, h('span', { class: 'r' }, role), h('span', { class: 'n' }, uid ? nameOf(uid) : 'offen'), manual ? h('span', { class: 'lk', 'aria-label': 'von Hand' }, '🔒') : null)
+			el.addEventListener('dragstart', (e) => { dragSrc = { ev, sid: p.service, pos, uid }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', uid || ''); el.classList.add('is-drag') })
+			el.addEventListener('dragend', () => { el.classList.remove('is-drag'); dragSrc = null })
+			el.addEventListener('dragover', (e) => { if (dragSrc && dragSrc.sid === p.service) { e.preventDefault(); el.classList.add('is-over') } })
+			el.addEventListener('dragleave', () => el.classList.remove('is-over'))
+			el.addEventListener('drop', async (e) => {
+				e.preventDefault(); el.classList.remove('is-over')
+				const src = dragSrc; dragSrc = null
+				if (!src || (src.ev.id === ev.id && src.sid === p.service && src.pos === pos)) return
+				if (src.sid !== p.service) { toast('Nur innerhalb desselben Dienstes tauschen', true); return }
+				if (src.pos !== pos && (svcById(p.service) || {}).fixedPositions) { toast('Bei diesem Dienst sind die Plätze fest – nur auf denselben Platz ziehen', true); return }
+				busy(true)
+				try {
+					await api('POST', '/assign', { eventId: ev.id, serviceId: p.service, position: pos, uid: src.uid || '' })
+					await api('POST', '/assign', { eventId: src.ev.id, serviceId: src.sid, position: src.pos, uid: uid || '' })
+					toast(uid ? 'Getauscht' : 'Verschoben')
+				} catch (err) { toast(err.message, true) } finally { busy(false) }
+				reopen()
+			})
+			return el
+		}
+		const partsSel = (ev) => (ev.parts || []).filter((p) => sel.has(p.service) && posList(p).length)
+		// Termin aus der Übersicht öffnen: alle Plätze, Hinweise, Personen wählen, tauschen – und zurück zur Übersicht
+		const back = () => planOverview(from, to, sids, result)
+		const reloadEvents = async () => { try { events = (await api('GET', `/events?from=${from}&to=${to}`)).events } catch (e) { toast(e.message, true) } }
+		const openEv = (ev0) => {
+			const ev = events.find((x) => x.id === ev0.id) || ev0
+			const again = async () => { await reloadEvents(); openEv(ev) }
+			const ps = partsSel(ev)
+			const fei = !ev.allweek ? feiertag(parts(ev.start).iso) : null
+			const body = openSheet(`${ev.title} – ${ev.allweek ? fmtWeek(ev) : fmtDayLong(ev.start) + ', ' + fmtTime(ev.start) + '–' + fmtTime(ev.end)}`,
+				h('button', { class: 'dp-link dp-back', onclick: back }, '‹ Zurück zur Übersicht'),
+				fei ? h('span', { class: 'dp-holpill is-fei' }, fei) : null,
+				ev.note ? h('p', { class: 'dp-ev-note' }, ev.note) : null,
+				...ps.map((p) => {
+					const s = svcById(p.service) || { positions: [], name: '?' }
+					const a = assignOf(p)
+					const man = p.manual || {}
+					return h('section', { class: 'dp-ovd-part', style: { '--dp-svc': svcColor(p.service) } },
+						h('div', { class: 'dp-ovd-head' }, h('i', { class: 'dp-dot', style: { background: svcColor(p.service) } }), h('strong', {}, s.name),
+							h('span', { class: 'dp-tag ' + (p.published ? 'dp-tag-ok' : 'dp-tag-draft') }, p.published ? 'freigegeben' : 'Entwurf'),
+							s.positions.length > 1 && Object.keys(a).length && !s.fixedPositions ? h('button', { class: 'dp-btn is-small is-ghost', onclick: async () => {
+								let pair = [1, 2]
+								if (s.positions.length > 2) {
+									const opts = []
+									for (let i = 1; i <= s.positions.length; i++) for (let j = i + 1; j <= s.positions.length; j++) opts.push([`${i}-${j}`, `${s.positions[i - 1]} ↔ ${s.positions[j - 1]}`])
+									const v = await choose('Plätze tauschen', `${s.name} – welche Plätze?`, opts)
+									if (!v) { openEv(ev); return }
+									pair = v.split('-').map(Number)
+								}
+								busy(true); try { await api('POST', '/assign/swap', { eventId: ev.id, serviceId: p.service, a: pair[0], b: pair[1] }); toast('Plätze getauscht') } catch (e) { toast(e.message, true) } finally { busy(false) }
+								again()
+							} }, '⇅ Plätze tauschen') : null),
+						h('div', { class: 'dp-ovd-slots' }, ...s.positions.map((pn, i) => {
+							const pos = i + 1, uid = a[pos] || null
+							if (!posOn(p.service, pos)) return null
+							return h('button', { class: 'dp-ovd-slot' + (uid ? '' : ' is-open'), onclick: () => candidateSheet(ev, p.service, pos, uid, again) },
+								h('span', { class: 'r' }, s.positions.length > 1 ? pn : s.name),
+								h('span', { class: 'n' }, uid ? nameOf(uid) : 'offen', man[pos] ? h('span', { class: 'lk', title: 'von Hand gesetzt' }, ' 🔒') : null),
+								h('span', { class: 'go' }, 'Person wählen ›'))
+						})),
+						(p.warnings || []).length ? h('ul', { class: 'dp-warn' }, ...p.warnings.map((w) => h('li', {}, w))) : null)
+				}),
+				h('div', { class: 'dp-row-end' },
+					btn('Zurück zur Übersicht', back),
+					isLead() ? btn('Termin bearbeiten', () => eventSheet(ev), 'is-small') : null))
+			sheetBack(back)
+		}
+		const evBox = (ev, cls = '') => {
+			const ps = partsSel(ev)
+			const warn = ps.some((p) => (p.warnings || []).length)
+			return h('div', { class: 'dp-ove ' + cls + (warn ? ' has-warn' : '') + (ps.every((p) => p.published) ? ' is-pub' : ''), style: { '--dp-series': seriesColor(ev) },
+				title: ps.flatMap((p) => p.warnings || []).join('\n'), role: 'button', tabindex: '0',
+				onclick: () => openEv(ev), onkeydown: (k) => { if (k.key === 'Enter') openEv(ev) } },
+			h('div', { class: 'dp-ove-h' }, h('b', {}, ev.allweek ? 'Woche ' + fmtIso(parts(ev.start).iso).slice(0, 6) + '–' + fmtIso(isoAdd(parts(ev.start).iso, 6)).slice(0, 6) : fmtTime(ev.start)), ' ', ev.title, warn ? h('span', { class: 'dp-ove-w' }, '⚠') : null),
+			...ps.map((p) => h('div', { class: 'dp-ove-p', style: { '--dp-svc': svcColor(p.service) } }, ...posList(p).map((pos) => slotEl(ev, p, pos)))))
+		}
+		// Platz-Auswahl: je Dienst mit mehreren Plätzen „Alle“ oder einzelne Plätze
+		const placeChips = () => {
+			const multi = [...sel].map((id) => svcById(id)).filter((sv) => sv && sv.positions.length > 1)
+			if (!multi.length) return null
+			const toggle = (sid, pos) => {
+				const k = sid + ':' + pos
+				if (pos === 0) { for (const x of [...posSel]) if (+x.split(':')[0] === sid) posSel.delete(x) } else if (posSel.has(k)) posSel.delete(k); else posSel.add(k)
+				// alle Plätze eines Dienstes gewählt = „Alle“
+				const sv = svcById(sid)
+				if (sv && sv.positions.every((_, i) => posSel.has(sid + ':' + (i + 1)))) for (let i = 1; i <= sv.positions.length; i++) posSel.delete(sid + ':' + i)
+				ui.ovPos = [...posSel]; saveUi(); draw()
+			}
+			return h('div', { class: 'dp-ov-places' }, ...multi.map((sv) => {
+				const any = [...posSel].some((k) => +k.split(':')[0] === sv.id)
+				return h('div', { class: 'dp-ov-place' }, h('span', { class: 'dp-ov-place-s' }, h('i', { class: 'dp-dot', style: { background: svcColor(sv.id) } }), sv.name + ':'),
+					h('button', { class: 'dp-chipbtn' + (!any ? ' is-on' : ''), onclick: () => toggle(sv.id, 0) }, 'Alle Plätze'),
+					...sv.positions.map((pn, i) => h('button', { class: 'dp-chipbtn' + (any && posSel.has(sv.id + ':' + (i + 1)) ? ' is-on' : ''), title: `nur ${pn}`, onclick: () => toggle(sv.id, i + 1) }, h('i', { class: 'dp-dot', style: { background: slotColor(sv.id, i + 1) } }), pn)))
+			}))
+		}
+		const draw = () => {
+			const scroll = bodyEl.scrollTop
+			const rows = events.filter((e) => !e.cancelled && partsSel(e).length)
+			const warns = [], count = {}, weekSeen = new Set()
+			let slots = 0, filled = 0, drafts = 0, manualN = 0
+			for (const ev of rows) for (const p of partsSel(ev)) {
+				const s = svcById(p.service); if (!s) continue
+				if (!p.published) drafts++
+				const pl = posList(p)
+				const a = Object.fromEntries(Object.entries(assignOf(p)).filter(([k]) => pl.includes(+k)))
+				slots += pl.length; filled += Object.keys(a).length; manualN += Object.keys(p.manual || {}).filter((k) => pl.includes(+k)).length
+				const wk = isWeekSvc(s.id) ? `${s.id}|${mondayOf(parts(ev.start).iso)}` : null
+				if (!wk || !weekSeen.has(wk)) {
+					if (wk) weekSeen.add(wk)
+					for (const u of Object.values(a)) { const c = (count[u] ||= { total: 0, by: {} }); c.total++; c.by[s.id] = (c.by[s.id] || 0) + 1 }
+				}
+				for (const w of p.warnings || []) warns.push({ ev, text: `${fmtWhen(ev)} · ${s.name}: ${w}` })
+			}
+			for (const id of sel) for (const m of (svcById(id) || {}).members || []) if (m.active) count[m.uid] ||= { total: 0, by: {} }
+			const people = Object.entries(count).sort((a, b) => b[1].total - a[1].total || nameOf(a[0]).localeCompare(nameOf(b[0])))
+			const max = Math.max(1, ...people.map(([, c]) => c.total))
+			const open = slots - filled
+			const peopleEl = h('div', { class: 'dp-ov-people' }, ...people.map(([u, c]) => h('div', { class: 'dp-ov-person' + (c.total ? '' : ' is-zero') },
+				h('span', {}, nameOf(u)),
+				h('span', { class: 'dp-ov-bar' }, ...Object.entries(c.by).map(([sid, n]) => h('i', { style: { width: (n / max * 100) + '%', background: svcColor(sid) }, title: `${(svcById(sid) || {}).name}: ${n}` }))),
+				h('span', { class: 'dp-ov-n' }, c.total))))
+			let main
+			if (tab() === 'cal') {
+				// Monatskalender je Monat im Zeitraum
+				const byDay = {}
+				for (const ev of rows) {
+					if (ev.allweek) { (byDay['w' + parts(ev.start).iso] ||= []).push(ev); continue }
+					(byDay[parts(ev.start).iso] ||= []).push(ev)
+				}
+				const months = []
+				for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = isoAddMonths(m + '-01', 1).slice(0, 7)) {
+					const first = m + '-01', start = mondayOf(first)
+					const weeks = []
+					for (let w = 0; w < 6; w++) {
+						const mon = isoAdd(start, w * 7)
+						if (w >= 4 && monthOf(mon) !== m) break
+						const wkEvs = byDay['w' + mon] || []
+						weeks.push(wkEvs.length ? h('div', { class: 'dp-ovc-wk' }, ...wkEvs.map((ev) => evBox(ev, 'is-week'))) : null)
+						const cells = []
+						for (let i = 0; i < 7; i++) {
+							const iso = isoAdd(mon, i)
+							const out = monthOf(iso) !== m || iso < from || iso > to
+							const has = !out && (byDay[iso] || []).length
+							cells.push(h('div', { class: 'dp-ovc-d' + (out ? ' is-out' : '') + (has ? ' has-ev' : '') + (iso === todayIso() ? ' is-today' : '') },
+								h('span', { class: 'dp-ovc-n' }, h('span', { class: 'wd' }, WD[i + 1] + ' '), +iso.slice(8) + '.'), ...(out ? [] : (byDay[iso] || []).map((ev) => evBox(ev)))))
+						}
+						weeks.push(h('div', { class: 'dp-ovc-row' }, ...cells))
+					}
+					const [yy, mm] = m.split('-').map(Number)
+					months.push(h('section', { class: 'dp-ovc-month' }, h('h4', {}, `${MONTHS[mm - 1]} ${yy}`),
+						h('div', { class: 'dp-ovc-row dp-ovc-wds' }, ...WD.slice(1).map((d) => h('span', {}, d))), ...weeks))
+				}
+				main = rows.length ? h('div', { class: 'dp-ovc' }, ...months) : h('p', { class: 'dp-hint' }, 'Keine Termine im Zeitraum.')
+			} else if (tab() === 'weeks') {
+				// Wochen × Personen
+				const mons = []
+				for (let d = mondayOf(from); d <= to; d = isoAdd(d, 7)) mons.push(d)
+				const cell = {}
+				const usedSlots = new Set()
+				for (const ev of rows) for (const p of partsSel(ev)) for (const [pos, u] of Object.entries(assignOf(p))) {
+					if (!posOn(p.service, +pos)) continue
+					const k = u + '|' + mondayOf(parts(ev.start).iso), key = p.service + ':' + pos
+					usedSlots.add(key)
+					const c = (cell[k] ||= {}); c[key] = (c[key] || 0) + 1
+				}
+				const sidOf = (key) => +String(key).split(':')[0], posOf = (key) => +String(key).split(':')[1]
+				const abbr = (key) => slotAbbr(sidOf(key), posOf(key))
+				const slotName = (key) => { const sv = svcById(sidOf(key)) || { positions: [] }; return sv.name + (sv.positions.length > 1 ? ' · ' + sv.positions[posOf(key) - 1] : '') }
+				main = h('div', { class: 'dp-ovw-wrap' }, h('table', { class: 'dp-ovw' },
+					h('thead', {}, h('tr', {}, h('th', {}, 'Name'), ...mons.map((m0) => h('th', {}, h('b', {}, weekTitle(m0).split(' · ')[0]), h('small', {}, fmtIso(m0).slice(0, 6)))), h('th', {}, 'Σ'))),
+					h('tbody', {}, ...people.map(([u, c]) => h('tr', { class: u === me() ? 'is-me' : '' }, h('th', {}, nameOf(u)),
+						...mons.map((m0) => { const x = cell[u + '|' + m0] || {}; const ids = Object.keys(x)
+							return h('td', { class: ids.length === 1 ? 'one' : '', style: ids.length === 1 ? { '--dp-svc': slotColor(sidOf(ids[0]), posOf(ids[0])) } : null },
+								...ids.map((id) => h('span', { class: 'mk', style: { '--dp-svc': slotColor(sidOf(id), posOf(id)) }, title: `${slotName(id)}${x[id] > 1 ? ' ' + x[id] + '×' : ''}` }, abbr(id), x[id] > 1 ? h('sup', {}, x[id]) : null))) }),
+						h('td', { class: 'sum' }, c.total))))),
+				h('div', { class: 'dp-legend' }, ...[...usedSlots].sort((a, b) => sidOf(a) - sidOf(b) || posOf(a) - posOf(b)).map((key) => h('span', {}, h('i', { class: 'dp-lg', style: { background: slotColor(sidOf(key), posOf(key)) } }), `${abbr(key)} = ${slotName(key)}`))))
+			} else {
+				main = h('ul', { class: 'dp-ov-list' }, ...rows.map((ev) => h('li', { class: partsSel(ev).some((p) => (p.warnings || []).length) ? 'has-warn' : '', onclick: () => openEv(ev) },
+					h('div', { class: 'd' }, ev.allweek ? fmtWeek(ev) : fmtDay(ev.start) + ' ' + fmtTime(ev.start), h('div', { class: 'dp-hint' }, ev.title)),
+					h('div', { class: 'w' }, ...partsSel(ev).map((p) => h('div', { class: 'dp-ove-p', style: { '--dp-svc': svcColor(p.service) } }, h('span', { class: 's' }, (svcById(p.service) || {}).name),
+						...(svcById(p.service) || { positions: [] }).positions.map((_, i) => slotEl(ev, p, i + 1))))))))
+			}
+			const unused = sids.filter((id) => !rows.some((ev) => partsSel(ev).some((p) => p.service === +id)))
+			const unusedEl = unused.length ? h('div', { class: 'dp-ov-unused' }, ...unused.map((id) => {
+				const sv = svcById(id) || {}
+				return h('div', {}, h('b', {}, `„${sv.name}“ wird in diesem Zeitraum bei keinem Termin gebraucht – deshalb wurde niemand eingeteilt. `),
+					sv.period === 'week'
+						? [h('span', {}, 'Für einen Wochendienst braucht es Wochen-Einträge (Mo–So). '), isLead() ? btn('Wochen-Einträge anlegen und einteilen', async () => {
+							busy(true)
+							try {
+								await api('POST', '/series', { id: 0, title: sv.name, kind: 'week', weekday: 1, start: '00:00', end: '00:00', interval: 1, nth: 0, from: mondayOf(from), until: null, services: [+id] })
+								const r = await api('POST', '/plan/propose', { from, to, services: sids, keepManual: true })
+								toast('Wochen-Einträge angelegt und eingeteilt')
+								busy(false); planOverview(from, to, sids, r); refresh(true); return
+							} catch (e) { toast(e.message, true) } finally { busy(false) }
+						}, 'is-small is-primary') : null]
+						: h('span', {}, 'Füge den Dienst unter „Mehr → Termine“ einem regelmäßigen Termin hinzu (oder beim einzelnen Termin), dann „Vorschlag erstellen“.'))
+			})) : null
+			bodyEl.dpFill(
+				unusedEl,
+				result ? h('p', { class: 'dp-hint' }, `Vorschlag erstellt: ${result.planned} Einteilung(en)` + (result.unpublished ? `, ${result.unpublished} bisher freigegebene neu eingeteilt (jetzt Entwurf)` : '') + (result.manualKept ? `, ${result.manualKept} von Hand gesetzte behalten` : '') + (result.kept ? `, ${result.kept} freigegebene unverändert` : '') + '.') : null,
+				h('p', { class: 'dp-hint' }, `${fmtIso(from)} – ${fmtIso(to)} · ` + sids.map((id) => (svcById(id) || {}).name).join(', ')),
+				h('div', { class: 'dp-ov-sum' },
+					h('div', {}, h('b', {}, rows.length), h('span', {}, 'Termine')),
+					h('div', {}, h('b', {}, filled + '/' + slots), h('span', {}, 'Plätze besetzt')),
+					h('div', { class: open ? 'is-bad' : '' }, h('b', {}, open), h('span', {}, 'offen')),
+					h('div', { class: warns.length ? 'is-bad' : '' }, h('b', {}, warns.length), h('span', {}, 'Hinweise')),
+					h('div', {}, h('b', {}, manualN), h('span', {}, '🔒 von Hand'))),
+				warns.length ? h('details', { class: 'dp-ov-warns', open: warns.length <= 4 }, h('summary', {}, `Hinweise / Probleme (${warns.length})`),
+					h('ul', { class: 'dp-ov-warn' }, ...warns.map((w) => h('li', {}, w.text)))) : null,
+				placeChips(),
+				h('div', { class: 'dp-seg dp-ov-tabs' }, ...[['cal', 'Kalender'], ['weeks', 'Wochen × Personen'], ['list', 'Liste']].map(([id, l]) =>
+					h('button', { class: tab() === id ? 'is-active' : '', onclick: () => { ui.ovTab = id; saveUi(); draw() } }, l))),
+				h('p', { class: 'dp-hint dp-ov-help' }, tab() === 'weeks' ? 'Wer ist wann dran – je Woche und Person.' : 'Termin antippen = öffnen (Personen wählen, tauschen, Hinweise). Am Rechner: Namen auf einen anderen Platz ziehen = tauschen. 🔒 = von Hand gesetzt.'),
+				h('div', { class: 'dp-ov-main' + (tab() === 'weeks' ? ' is-wide' : '') }, main,
+					tab() !== 'weeks' ? h('aside', { class: 'dp-ov-side' }, h('div', { class: 'dp-ov-h' }, 'Dienste je Person'), peopleEl,
+						h('div', { class: 'dp-legend dp-ov-legend' }, ...[...sel].map((id) => h('span', {}, h('i', { class: 'dp-lg', style: { background: svcColor(id) } }), (svcById(id) || {}).name || '?'))),
+						weekSeen.size ? h('p', { class: 'dp-hint' }, 'Wochendienste zählen je Woche einmal.') : null) : null))
+				footEl.dpFill(
+					drafts ? h('span', { class: 'dp-ov-state' }, `Entwurf – nur Verantwortliche sehen ihn. ${drafts} Teil(e) noch nicht freigegeben.`) : rows.length ? h('span', { class: 'dp-ov-state is-done' }, 'Alles freigegeben.') : h('span', { class: 'dp-ov-state' }, 'Keine Termine im Zeitraum.'),
+					h('span', { class: 'dp-grow' }),
+					btn('Schließen', () => { closeSheet(); refresh(true) }),
+					btn('🖨 Drucken', () => { closeSheet(); printOpen(from, to, true, sids.length === 1 ? sids[0] : null, null, [...posSel].join(',')) }, '', { offlineOk: false }),
+					drafts ? btn(`Freigeben …`, async () => {
+						if (!await ask('Plan freigeben', `${drafts} Entwurfsteil(e) vom ${fmtIso(from)} bis ${fmtIso(to)} freigeben? Alle Eingeteilten werden benachrichtigt.`, 'Freigeben')) { planOverview(from, to, sids, result); return }
+						const r = await act(() => api('POST', '/plan/publish', { from, to, services: sids }))
+						if (r) toast(r.parts ? `${r.parts} Einteilung(en) freigegeben` : 'Es gab nichts freizugeben')
+					}, 'is-publish') : null)
+			bodyEl.scrollTop = scroll
+		}
+		draw()
+	}
+
+	function describeSeries(s) {
+		if (s.kind === 'week') {
+			let w = (s.interval > 1 ? `jede ${s.interval}. Woche` : 'jede Woche') + ` ganz (Mo–So), ab ${fmtIso(s.from)}`
+			if (s.until) w += ` bis ${fmtIso(s.until)}`
+			return w
+		}
+		let r = s.nth ? `jeden ${NTH[s.nth]} ${WDL[s.weekday]} im Monat` : (s.interval > 1 ? `jeden ${s.interval}. ${WDL[s.weekday]}` : `jeden ${WDL[s.weekday]}`)
+		r += `, ${s.start}–${s.end} Uhr, ab ${fmtIso(s.from)}`
+		if (s.until) r += ` bis ${fmtIso(s.until)}`
+		return r
+	}
+	function moreEvents() {
+		return h('section', { class: 'dp-card' },
+			h('div', { class: 'dp-card-head' }, h('h3', {}, 'Regelmäßige Termine'), btn('+ Neu', () => seriesSheet(null), 'is-small is-primary')),
+			!services().length ? h('p', { class: 'dp-warn-text' }, 'Lege zuerst unter „Dienste“ mindestens einen Dienst an.') : null,
+			B.series.length ? h('ul', { class: 'dp-list' }, ...B.series.map((s) => h('li', {},
+				h('i', { class: 'dp-dot', style: { background: seriesColor({ series: s.id }) } }),
+				h('span', { class: 'dp-grow' }, h('strong', {}, s.title), h('div', { class: 'dp-hint' }, describeSeries(s)),
+					h('div', {}, ...s.services.map((id) => h('span', { class: 'dp-svc-tag', style: { '--dp-svc': svcColor(id) } }, (svcById(id) || {}).name || '?')))),
+				btn('Ändern', () => seriesSheet(s), 'is-small'),
+				btn('Löschen', async () => { if (await ask('Regelmäßigen Termin löschen?', `„${s.title}“ löschen? Noch nicht freigegebene künftige Termine dieser Reihe werden entfernt, freigegebene bleiben.`, 'Löschen', true)) act(() => api('DELETE', '/series/' + s.id), 'Gelöscht') }, 'is-small is-ghost'))))
+				: h('p', { class: 'dp-hint' }, 'Noch keine angelegt.'))
+	}
+	function seriesSheet(s) {
+		const title = h('input', { type: 'text', value: s ? s.title : 'Gottesdienst' })
+		const wd = h('select', {}, ...[7, 1, 2, 3, 4, 5, 6].map((d) => h('option', { value: d }, WDL[d])))
+		wd.value = s ? s.weekday : 7
+		const st = h('input', { type: 'time', value: s ? s.start : '10:00' }), en = h('input', { type: 'time', value: s ? s.end : '11:00' })
+		const rhythm = h('select', {}, ...[['w1', 'jede Woche'], ['w2', 'jede 2. Woche'], ['w3', 'jede 3. Woche'], ['w4', 'jede 4. Woche'], ['n1', 'jeden 1. im Monat'], ['n2', 'jeden 2. im Monat'], ['n3', 'jeden 3. im Monat'], ['n4', 'jeden 4. im Monat'], ['n-1', 'jeden letzten im Monat']].map(([v, l]) => h('option', { value: v }, l)))
+		rhythm.value = s ? (s.nth ? 'n' + s.nth : 'w' + s.interval) : 'w1'
+		const from = h('input', { type: 'date', value: s ? s.from : todayIso() }), until = h('input', { type: 'date', value: s ? (s.until || '') : '' })
+		linkTimes(st, en)
+		const autoC = SERIES_COLORS[((s ? s.id : B.series.length + 1) - 1) % SERIES_COLORS.length]
+		const col = colorPicker(s ? s.color : null, autoC)
+		const pick = servicePicker(s ? s.services : services().map((x) => x.id))
+		const kind = h('select', {}, h('option', { value: 'time' }, 'Termin mit Uhrzeit'), h('option', { value: 'week' }, 'Ganze Woche (Mo–So, ohne Uhrzeit)'))
+		kind.value = s && s.kind === 'week' ? 'week' : 'time'
+		const fWd = field('Wochentag', wd), fSt = field('Beginn', st), fEn = field('Ende', en)
+		const syncKind = () => {
+			const w = kind.value === 'week'
+			fWd.hidden = fSt.hidden = fEn.hidden = w
+			for (const o of rhythm.options) o.hidden = w && o.value[0] === 'n'
+			if (w && rhythm.value[0] === 'n') rhythm.value = 'w1'
+		}
+		kind.addEventListener('change', syncKind); syncKind()
+		openSheet(s ? 'Regelmäßigen Termin ändern' : 'Regelmäßiger Termin',
+			h('div', { class: 'dp-form' }, field('Titel', title, 'is-wide'), field('Art', kind, 'is-wide'), fWd, field('Rhythmus', rhythm), fSt, fEn, field('Gültig ab', from), field('Gültig bis (optional)', until),
+				field('Welche Dienste werden gebraucht?', pick.el, 'is-wide'),
+				field('Farbe im Kalender', col.el, 'is-wide')),
+			h('p', { class: 'dp-hint' }, 'Die Termine erscheinen sofort im Kalender (für die nächsten 6 Monate, zunächst als Entwurf). Eingeteilt wird mit „Mehr → Planen → Vorschlag erstellen“.'),
+			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
+				const r = rhythm.value
+				const res = await act(() => api('POST', '/series', { id: s ? s.id : 0, title: title.value, weekday: +wd.value, start: st.value, end: en.value, from: from.value, until: until.value || null, interval: r[0] === 'w' ? +r.slice(1) : 1, nth: r[0] === 'n' ? +r.slice(1) : 0, kind: kind.value, color: col.get(), services: pick.get() }), 'Gespeichert – Termine stehen im Kalender')
+				if (res) closeSheet()
+			}, 'is-primary')))
+	}
+
+	// ---- Dienste verwalten
+	function moreServices() {
+		const list = isLead() ? services() : managedSvcs()
+		if (ui.svcEdit === null || !list.find((s) => s.id === ui.svcEdit)) ui.svcEdit = list.length ? list[0].id : null
+		const out = [h('div', { class: 'dp-card-head' }, h('h3', {}, 'Dienste'), isLead() ? btn('+ Neuer Dienst', () => serviceSheet(null), 'is-small is-primary') : null)]
+		if (!list.length) {
+			out.push(h('p', { class: 'dp-hint' }, 'Noch keine Dienste. Ein Dienst ist ein Team mit eigenen Plätzen, z. B. „Technik“ (Ton + Aufnahme), „Klavier“ oder „Schlüsseldienst“.'))
+			return out
+		}
+		out.push(h('div', { class: 'dp-filter' }, ...list.map((s) => h('button', {
+			class: 'dp-fchip' + (ui.svcEdit === s.id ? ' is-active' : ''), style: { '--dp-svc': svcColor(s.id) }, onclick: () => { ui.svcEdit = s.id; saveUi(); renderView() },
+		}, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), s.name))))
+		const s = list.find((x) => x.id === ui.svcEdit)
+		out.push(serviceDetail(s))
+		return out
+	}
+
+	function serviceDetail(s) {
+		const gName = (gid) => ((S().groups || []).find((g) => g.id === gid) || { name: gid }).name
+		const st = Object.fromEntries(((B.stats || {})[s.id] || []).map((x) => [x.uid, x]))
+		const max = Math.max(1, ...Object.values(st).map((x) => x.total))
+		const turnus = s.rhythm === 'turnus'
+		const byWeeks = s.rhythm === 'target' || s.rhythm === 'strict'
+		const moveTurn = (i, d) => {
+			const order = s.members.map((m) => m.uid)
+			const j = i + d
+			if (j < 0 || j >= order.length) return
+			;[order[i], order[j]] = [order[j], order[i]]
+			act(() => api('POST', '/members/turnus', { serviceId: s.id, uids: order }), 'Reihenfolge gespeichert')
+		}
+		const rows = s.members.map((p, idx) => {
+			const exp = h('input', { type: 'checkbox', checked: p.experienced, disabled: !online })
+			const actv = h('input', { type: 'checkbox', checked: p.active, disabled: !online })
+			// erlaubte Plätze (leer = alle)
+			const gp = (p.groupPositions || []).length ? p.groupPositions : s.positions.map((_, i) => i + 1)
+			const allowed = (p.positions || []).length ? p.positions.filter((x) => gp.includes(x)) : gp
+			// gespeicherte Plätze; „aktiv“ aus = alle Häkchen weg (Plätze bleiben für das Wiedereinschalten gemerkt)
+			let savedPos = (allowed.length ? allowed : gp).slice()
+			const posBoxes = s.positions.length > 1 ? s.positions.map((pn, i) => ({ i: i + 1, el: h('input', { type: 'checkbox', checked: p.active && gp.includes(i + 1) && savedPos.includes(i + 1), disabled: !online || !gp.includes(i + 1),
+				title: gp.includes(i + 1) ? '' : 'Über die Gruppe nicht freigegeben' }) })) : []
+			const syncPos = () => { for (const b of posBoxes) b.el.checked = actv.checked && gp.includes(b.i) && savedPos.includes(b.i) }
+			const saveP = () => act(() => api('POST', '/members', { serviceId: s.id, uid: p.uid, experienced: exp.checked, active: actv.checked,
+				positions: posBoxes.length ? savedPos : null }), 'Gespeichert')
+			exp.addEventListener('change', saveP)
+			actv.addEventListener('change', () => {
+				if (actv.checked && !savedPos.some((x) => gp.includes(x))) savedPos = gp.slice()
+				syncPos(); saveP()
+			})
+			for (const b of posBoxes) b.el.addEventListener('change', () => {
+				const on = posBoxes.filter((x) => x.el.checked).map((x) => x.i)
+				if (!on.length) { actv.checked = false; toast('Kein Platz mehr angehakt – „aktiv“ ausgeschaltet.'); saveP(); return }
+				savedPos = on
+				if (!actv.checked) actv.checked = true
+				saveP()
+			})
+			const x = st[p.uid] || { total: 0, pos: s.positions.map(() => 0), last: null, next: null }
+			// Rhythmus je Person: eigene Wochenzahl (leer = Vorgabe des Dienstes) und optional ab Datum
+			let rhythmEl = null
+			if (byWeeks) {
+				const wk = h('input', { type: 'number', min: 1, max: 52, value: p.rhythmWeeks || '', placeholder: String(s.rhythmWeeks || 6), disabled: !online, title: 'Leer = Vorgabe des Dienstes' })
+				const st0 = h('input', { type: 'date', value: p.rhythmStart || '', disabled: !online, title: 'Erster Dienst im Rhythmus – danach alle N Wochen ab diesem Datum. Leer = N Wochen nach dem letzten Dienst.' })
+				const saveR = () => act(() => api('POST', '/members/rhythm', { serviceId: s.id, uid: p.uid, rhythmWeeks: +wk.value || null, rhythmStart: st0.value }), 'Gespeichert')
+				wk.addEventListener('change', saveR)
+				st0.addEventListener('change', saveR)
+				rhythmEl = h('div', { class: 'dp-member-rhythm' }, h('span', { class: 'dp-hint' }, 'alle'), wk, h('span', { class: 'dp-hint' }, 'Wochen, ab'), st0)
+			}
+			return h('li', { class: 'dp-team-row' },
+				turnus ? h('span', { class: 'dp-turnus' }, h('span', { class: 'dp-turn-n' }, (idx + 1) + '.'),
+					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'In der Reihenfolge nach oben', disabled: !online || idx === 0, onclick: () => moveTurn(idx, -1) }, '▲'),
+					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'In der Reihenfolge nach unten', disabled: !online || idx === s.members.length - 1, onclick: () => moveTurn(idx, 1) }, '▼')) : null,
+				h('div', { class: 'dp-grow' }, h('strong', {}, p.name), p.inGroup ? ((p.groups || []).length && (s.groups || []).length > 1 ? h('span', { class: 'dp-hint' }, ' · ' + p.groups.map(gName).join(', ')) : null)
+					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
+					h('div', { class: 'dp-bar' }, ...x.pos.map((n, i) => h('span', { style: { width: (n / max * 100) + '%', background: slotColor(s.id, i + 1) } }))),
+					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (s.positions.length > 1 ? ' · ' + s.positions.map((pn, i) => `${pn} ${x.pos[i] || 0}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
+					posBoxes.length ? h('div', { class: 'dp-member-pos', title: 'Welche Plätze diese Person übernehmen kann' }, h('span', { class: 'dp-hint' }, 'Plätze:'),
+						...posBoxes.map((b) => h('label', { class: 'dp-mini-switch' + (gp.includes(b.i) ? '' : ' is-na'), title: gp.includes(b.i) ? '' : 'Über die Gruppe nicht freigegeben' }, b.el, h('span', {}, s.positions[b.i - 1])))) : null,
+					rhythmEl),
+				s.newbieRule ? h('label', { class: 'dp-mini-switch' }, exp, h('span', {}, 'erfahren')) : null,
+				h('label', { class: 'dp-mini-switch' }, actv, h('span', {}, 'aktiv')),
+				p.external ? btn('Bearbeiten', () => personSheet(p), 'is-small is-ghost') : null,
+				!p.inGroup ? btn('Entfernen', async () => { if (await ask('Aus dem Dienst entfernen?', `${p.name} aus „${s.name}“ entfernen?`, 'Entfernen', true)) act(() => api('POST', '/members/remove', { serviceId: s.id, uid: p.uid }), 'Entfernt') }, 'is-small is-ghost') : null)
+		})
+		const a = h('select', {}, ...s.members.map((p) => h('option', { value: p.uid }, p.name)))
+		const b = h('select', {}, ...s.members.map((p) => h('option', { value: p.uid }, p.name)))
+		if (s.members.length > 1) b.value = s.members[1].uid
+		const grp = (s.groups || []).length ? s.groups.map((g) => gName(g.gid) + (g.positions.length ? ` (${g.positions.map((p) => s.positions[p - 1]).join(', ')})` : '')).join(' · ') : null
+		return [
+			h('section', { class: 'dp-card dp-svc-card', style: { '--dp-svc': svcColor(s.id) } },
+				h('div', { class: 'dp-card-head' }, h('h3', {}, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), ' ', s.name), btn('Einstellungen', () => serviceSheet(s), 'is-small')),
+				h('dl', { class: 'dp-facts' },
+					h('dt', {}, 'Plätze je Termin'), h('dd', {}, `${s.positions.length}: `, ...s.positions.map((pn, i) => h('span', { class: 'dp-posfact' }, i ? ', ' : '', h('i', { class: 'dp-dot', style: { background: slotColor(s.id, i + 1) } }), pn,
+						s.positions.length > 1 && (s.posPrio || [])[i] && s.posPrio[i] !== 2 ? ` (Vorrang ${s.posPrio[i] === 1 ? 'hoch' : 'niedrig'})` : ''))),
+					h('dt', {}, 'Nextcloud-Gruppen'), h('dd', {}, grp || '– keine –'),
+					h('dt', {}, 'Verantwortliche'), h('dd', {}, s.managers.length ? s.managers.map((m) => m.name).join(', ') : 'nur Gesamtverantwortliche'),
+					h('dt', {}, 'Einteilung'), h('dd', {}, s.period === 'week' ? 'je Woche – eine Besetzung für alle Termine der Woche' : 'je Termin'),
+					h('dt', {}, 'Regeln'), h('dd', {}, [s.newbieRule ? 'Neuling nie allein' : 'Neulinge wie alle', `Mindestabstand ${s.minGapDays} Tage (über alle Dienste)`,
+						...(s.fixedPositions && s.positions.length > 1 ? ['Plätze fest (nicht tauschbar)'] : []),
+						...(s.rules || []).map((r) => `Aufrücken: ${s.positions[r.from - 1]} → nächstes Mal ${s.positions[r.to - 1]}`)].join(' · ')),
+					h('dt', {}, 'Rhythmus'), h('dd', {}, { '': 'kein fester Rhythmus – faire Verteilung', target: `Ziel: alle ${s.rhythmWeeks || 6} Wochen (je Person änderbar)`, strict: `fest: alle ${s.rhythmWeeks || 6} Wochen (je Person änderbar)`, turnus: 'fester Turnus in der Reihenfolge der Mitglieder' }[s.rhythm || '']),
+					h('dt', {}, 'Vorrang'), h('dd', {}, { 1: 'hoch – wird vor anderen Diensten eingeteilt', 2: 'normal', 3: 'niedrig – wird nach anderen Diensten eingeteilt' }[s.priority || 2]),
+					h('dt', {}, 'Teamkalender'), h('dd', {}, s.sharedCalendar ? `„Dienstplan – ${s.name}“, gehört ${s.sharedOwner}` : 'aus'))),
+			h('section', { class: 'dp-card' }, h('h3', {}, `Mitglieder (${s.members.length})`),
+				s.members.length ? h('ul', { class: 'dp-list' }, ...rows) : h('p', { class: 'dp-hint' }, 'Noch niemand: Gruppe wählen (Einstellungen) oder Personen direkt hinzufügen.'),
+				h('div', { class: 'dp-sub' }, 'Person direkt hinzufügen'),
+				online ? userSearch((u) => act(() => api('POST', '/members', { serviceId: s.id, uid: u.uid, experienced: true, active: true }), u.name + ' hinzugefügt'), 'Name suchen …', true) : h('p', { class: 'dp-hint' }, 'Offline nicht möglich.'),
+				online ? h('div', { class: 'dp-row-start' }, btn('+ Person ohne Nextcloud-Konto', () => personSheet(null, s.id), 'is-small')) : null,
+				turnus ? h('p', { class: 'dp-hint' }, 'Turnus: Die Mitglieder kommen in dieser Reihenfolge dran (▲▼ zum Ändern), nach dem letzten wieder der erste. Wer nicht kann, wird übersprungen. Diese Reihenfolge gilt auch im Druck.') : null,
+				byWeeks ? h('p', { class: 'dp-hint' }, `Rhythmus je Person: leeres Feld = Vorgabe des Dienstes (alle ${s.rhythmWeeks || 6} Wochen). Mit Datum gilt ein fester Plan ab diesem Tag (z. B. alle 6 Wochen ab 7.12.), sonst zählt der Abstand zum letzten Dienst.`) : null,
+				h('p', { class: 'dp-hint' }, 'Balken: Dienste der letzten 12 und nächsten 6 Monate (inkl. Entwürfe).' + (s.newbieRule ? ' Neulinge („erfahren“ ausgeschaltet) werden nie allein und nie nur mit anderen Neulingen eingeteilt' + (s.positions.length === 1 ? ' – bei nur einem Platz also gar nicht.' : '.') : ''))),
+			h('section', { class: 'dp-card' }, h('h3', {}, 'Feste Paare'),
+				s.positions.length === 1 ? h('p', { class: 'dp-hint' }, 'Bei nur einem Platz je Termin ergeben feste Paare keinen Sinn – eine Person mit Paar-Regel würde nie eingeteilt.') : null,
+				s.pairs.length ? h('ul', { class: 'dp-list' }, ...s.pairs.map((p) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, nameOf(p.a)), ' nur zusammen mit ', h('strong', {}, nameOf(p.b))),
+					btn('Löschen', () => act(() => api('DELETE', '/pairs/' + p.id), 'Gelöscht'), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Keine festen Paare.'),
+				s.members.length > 1 ? h('div', { class: 'dp-form' }, field('Person', a), field('nur zusammen mit', b), h('div', { class: 'dp-field' }, h('span', {}, ' '), btn('Hinzufügen', () => act(() => api('POST', '/pairs', { serviceId: s.id, a: a.value, b: b.value }), 'Gespeichert'), 'is-primary'))) : null),
+		]
+	}
+
+	function serviceSheet(s) {
+		const isNew = !s
+		const lead = isLead()
+		const name = h('input', { type: 'text', value: s ? s.name : '', placeholder: 'z. B. Technik, Klavier, Schlüsseldienst', disabled: !lead })
+		const col = colorPicker(s ? s.color : PICK_COLORS[services().length % PICK_COLORS.length], PICK_COLORS[0], false)
+		const posList = s ? s.positions.slice() : []
+		// je Platz: eigene Farbe (null = aus der Dienstfarbe abgeleitet) und Vorrang (1 hoch, 2 normal, 3 niedrig)
+		const posCol = posList.map((_, i) => (s && (s.posColors || [])[i]) || null)
+		const posPrio = posList.map((_, i) => (s && (s.posPrio || [])[i]) || 2)
+		const posBox = h('div', { class: 'dp-poslist' })
+		const drawPos = () => posBox.dpFill(...posList.map((pn, i) => {
+			const auto = autoSlotColor(col.get() || svcColor(s ? s.id : 0), i + 1)
+			const ci = h('input', { type: 'color', value: posCol[i] || auto, title: 'Farbe dieses Platzes', 'aria-label': 'Farbe des Platzes' })
+			const reset = h('button', { type: 'button', class: 'dp-btn is-small is-ghost', title: 'Farbe automatisch aus der Dienstfarbe', style: { visibility: posCol[i] ? 'visible' : 'hidden' }, onclick: () => { posCol[i] = null; drawPos() } }, 'auto')
+			ci.addEventListener('input', () => { posCol[i] = ci.value.toLowerCase(); reset.style.visibility = 'visible' })
+			const pr = h('select', { title: 'Vorrang beim Einteilen: wichtigere Plätze bekommen zuerst die am besten passende Person', onchange: (e) => { posPrio[i] = +e.target.value } },
+				h('option', { value: 1 }, 'Vorrang hoch'), h('option', { value: 2 }, 'Vorrang normal'), h('option', { value: 3 }, 'Vorrang niedrig'))
+			pr.value = String(posPrio[i] || 2)
+			return h('div', { class: 'dp-posrow' },
+				h('span', { class: 'dp-posnum' }, i + 1 + '.'),
+				h('input', { type: 'text', value: pn, placeholder: 'Name des Platzes', oninput: (e) => { posList[i] = e.target.value } }),
+				h('span', { class: 'dp-poscol' }, ci, reset),
+				posList.length > 1 ? pr : null,
+				posList.length > 1 ? h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Platz entfernen', onclick: () => { posList.splice(i, 1); posCol.splice(i, 1); posPrio.splice(i, 1); drawPos() } }, svg(ICON.close, 16)) : null)
+		}),
+		posList.length < 8 ? h('button', { type: 'button', class: 'dp-btn is-small', onclick: () => { posList.push(''); posCol.push(null); posPrio.push(2); drawPos() } }, '+ Platz') : null)
+		if (!posList.length) { posList.push(''); posCol.push(null); posPrio.push(2) }
+		drawPos()
+		col.el.addEventListener('click', () => setTimeout(drawPos, 0))
+		col.el.addEventListener('input', () => setTimeout(drawPos, 0))
+		const period = h('select', {}, h('option', { value: 'event' }, 'je Termin (jeder Termin einzeln)'), h('option', { value: 'week' }, 'je Woche (eine Besetzung macht alle Termine der Woche)'))
+		period.value = s && s.period === 'week' ? 'week' : 'event'
+		const newbie = h('input', { type: 'checkbox', checked: s ? s.newbieRule : false })
+		const fixedPos = h('input', { type: 'checkbox', checked: s ? !!s.fixedPositions : false })
+		const gap = h('input', { type: 'number', min: 0, max: 60, value: s ? s.minGapDays : 6 })
+		const prio = h('select', { disabled: !lead }, h('option', { value: 1 }, 'hoch – wird zuerst eingeteilt'), h('option', { value: 2 }, 'normal'), h('option', { value: 3 }, 'niedrig – wird zuletzt eingeteilt'))
+		prio.value = String(s ? s.priority || 2 : 2)
+		const rhythm = h('select', {}, h('option', { value: '' }, 'kein fester Rhythmus (faire Verteilung)'), h('option', { value: 'target' }, '„alle N Wochen“ als Ziel'),
+			h('option', { value: 'strict' }, '„alle N Wochen“ fest (lieber Platz offen lassen)'), h('option', { value: 'turnus' }, 'fester Turnus (Reihenfolge der Mitglieder)'))
+		rhythm.value = s ? s.rhythm || '' : ''
+		const rWeeks = h('input', { type: 'number', min: 1, max: 52, value: s && s.rhythmWeeks ? s.rhythmWeeks : 6 })
+		const rWeeksField = field('Vorgabe: alle … Wochen (je Person änderbar unter Mitglieder)', rWeeks, 'is-wide')
+		const rHint = h('p', { class: 'dp-hint' })
+		const syncRhythm = () => {
+			rWeeksField.style.display = ['target', 'strict'].includes(rhythm.value) ? '' : 'none'
+			rHint.textContent = { '': 'Die App verteilt nach Anzahl und Abstand.', target: 'Die App versucht, jede Person etwa alle N Wochen einzuteilen; wer nicht kann, kommt später dran.', strict: 'Eine Person wird frühestens nach N Wochen wieder eingeteilt (mit Startdatum: nur in ihren Wochen). Passt niemand, bleibt der Platz offen.', turnus: 'Die Mitglieder kommen in der festgelegten Reihenfolge dran (Reihenfolge unter Mitglieder mit ▲▼). Wer nicht kann, wird übersprungen.' }[rhythm.value]
+		}
+		rhythm.addEventListener('change', syncRhythm)
+		syncRhythm()
+		const shared = h('input', { type: 'checkbox', checked: s ? s.sharedCalendar : false })
+		// Aufrück-Regeln: „Wer auf Platz A war, ist beim nächsten Mal auf Platz B“
+		const rules = s ? (s.rules || []).map((r) => ({ ...r })) : []
+		const rulesBox = h('div', { class: 'dp-rules' })
+		const drawRules = () => {
+			const names = posList.map((x, i) => x.trim() || `Platz ${i + 1}`)
+			if (names.length < 2) { rulesBox.dpFill(h('p', { class: 'dp-hint' }, 'Aufrücken gibt es ab zwei Plätzen.')); return }
+			const sel = (r, k) => { const el = h('select', {}, ...names.map((n, i) => h('option', { value: i + 1 }, n))); el.value = String(r[k]); el.addEventListener('change', () => { r[k] = +el.value }); return el }
+			rulesBox.dpFill(
+				...rules.map((r, i) => h('div', { class: 'dp-rule' }, h('span', {}, 'Wer auf'), sel(r, 'from'), h('span', {}, 'war, ist beim nächsten Mal auf'), sel(r, 'to'),
+					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Regel entfernen', onclick: () => { rules.splice(i, 1); drawRules() } }, svg(ICON.close, 16)))),
+				h('button', { type: 'button', class: 'dp-btn is-small', onclick: () => { rules.push({ from: names.length, to: 1 }); drawRules() } }, '+ Aufrück-Regel'),
+				h('p', { class: 'dp-hint' }, '„Nächstes Mal“ = nächster Termin dieses Dienstes (bei „je Woche“: nächste Woche). Kann die Person dann nicht, wird normal eingeteilt und die Übersicht zeigt einen Hinweis. Die übrigen Plätze verteilt die App weiter fair.'))
+		}
+		posBox.addEventListener('input', () => drawRules())
+		posBox.addEventListener('click', () => setTimeout(drawRules, 0))
+		drawRules()
+		// mehrere Nextcloud-Gruppen, je Gruppe die Plätze, die ihre Mitglieder übernehmen
+		const groups = s ? (s.groups || []).map((g) => ({ gid: g.gid, positions: (g.positions || []).slice() })) : []
+		const groupBox = h('div', { class: 'dp-groups' })
+		const drawGroups = () => {
+			if (!lead) return
+			const names = posList.map((x, i) => x.trim() || `Platz ${i + 1}`)
+			const used = new Set(groups.map((g) => g.gid))
+			const avail = (S().groups || []).filter((g) => !used.has(g.id))
+			groupBox.dpFill(
+				...groups.map((g, i) => {
+					const gname = ((S().groups || []).find((x) => x.id === g.gid) || { name: g.gid }).name
+					const all = !g.positions.length
+					return h('div', { class: 'dp-grouprow' },
+						h('strong', {}, gname),
+						names.length > 1 ? h('span', { class: 'dp-grouppos' }, h('span', { class: 'dp-hint' }, 'Plätze:'), ...names.map((n, j) => {
+							const cb = h('input', { type: 'checkbox', checked: all || g.positions.includes(j + 1) })
+							cb.addEventListener('change', () => {
+								let cur = all ? names.map((_, k) => k + 1) : g.positions.slice()
+								cur = cb.checked ? [...new Set([...cur, j + 1])] : cur.filter((x) => x !== j + 1)
+								if (!cur.length) { cb.checked = true; toast('Mindestens ein Platz je Gruppe.', true); return }
+								g.positions = cur.length >= names.length ? [] : cur.sort((a, b) => a - b)
+								drawGroups()
+							})
+							return h('label', { class: 'dp-mini-switch' }, cb, h('span', {}, n))
+						})) : null,
+						h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Gruppe entfernen', onclick: () => { groups.splice(i, 1); drawGroups() } }, svg(ICON.close, 16)))
+				}),
+				avail.length ? (() => {
+					const sel = h('select', {}, h('option', { value: '' }, '+ Gruppe hinzufügen …'), ...avail.map((g) => h('option', { value: g.id }, g.name)))
+					sel.addEventListener('change', () => { if (sel.value) { groups.push({ gid: sel.value, positions: [] }); drawGroups() } })
+					return sel
+				})() : null,
+				!groups.length ? h('p', { class: 'dp-hint' }, 'Keine Gruppe – Mitglieder nur direkt hinzufügen.') : null)
+		}
+		const managers = s ? s.managers.map((m) => ({ uid: m.uid, name: m.name })) : []
+		const mlist = h('ul', { class: 'dp-list' })
+		const drawM = () => mlist.dpFill(...(managers.length ? managers.map((m, i) => h('li', {}, h('span', { class: 'dp-grow' }, m.name),
+			lead ? h('button', { type: 'button', class: 'dp-btn is-small is-ghost', onclick: () => { managers.splice(i, 1); drawM() } }, 'Entfernen') : null)) : [h('li', { class: 'is-muted' }, 'Keine – nur Gesamtverantwortliche planen diesen Dienst.')]))
+		drawM()
+		drawGroups()
+		posBox.addEventListener('input', () => drawGroups())
+		posBox.addEventListener('click', () => setTimeout(drawGroups, 0))
+		openSheet(isNew ? 'Neuer Dienst' : `Dienst „${s.name}“`,
+			h('div', { class: 'dp-form' },
+				field('Name', name, 'is-wide'),
+				field('Farbe', col.el, 'is-wide'),
+				field('Plätze je Termin (z. B. „Ton“ und „Aufnahme“ – oder nur einer)', posBox, 'is-wide'),
+				lead ? field('Mitglieder aus Nextcloud-Gruppen (zusätzlich können Personen direkt hinzugefügt werden)', groupBox, 'is-wide') : null),
+			h('div', { class: 'dp-sub' }, 'Verantwortliche dieses Dienstes'), mlist,
+			lead ? userSearch((u) => { if (!managers.find((m) => m.uid === u.uid)) managers.push(u); drawM() }, 'Verantwortlichen hinzufügen …') : h('p', { class: 'dp-hint' }, 'Verantwortliche legen Gesamtverantwortliche fest.'),
+			h('div', { class: 'dp-sub' }, 'Regeln'),
+			h('div', { class: 'dp-form' }, field('Einteilung', period, 'is-wide')),
+			h('label', { class: 'dp-switch' }, newbie, h('span', {}, 'Neuling nie allein (immer mit einer erfahrenen Person)')),
+			h('label', { class: 'dp-switch' }, fixedPos, h('span', {}, 'Plätze fest – nicht untereinander tauschen')),
+			h('p', { class: 'dp-hint dp-switch-hint' }, 'Kein „Plätze tauschen“ bei einem Termin; wer seinen Dienst tauscht, bekommt nur Dienste auf demselben Platz angeboten. Einteilen von Hand bleibt möglich. Nur bei mehreren Plätzen wirksam.'),
+			h('div', { class: 'dp-form' }, field('Mindestabstand zwischen zwei Diensten (Tage, zählt über alle Dienste)', gap, 'is-wide')),
+			h('div', { class: 'dp-sub' }, 'Rhythmus'),
+			h('div', { class: 'dp-form' }, field('Wie oft kommt eine Person dran?', rhythm, 'is-wide'), rWeeksField), rHint,
+			h('div', { class: 'dp-sub' }, 'Vorrang'),
+			h('div', { class: 'dp-form' }, field('Vorrang gegenüber anderen Diensten (wer in mehreren Diensten ist, wird zuerst für den wichtigeren eingeteilt)', prio, 'is-wide')),
+			!lead ? h('p', { class: 'dp-hint' }, 'Den Vorrang zwischen Diensten legen Gesamtverantwortliche fest.') : null,
+			h('p', { class: 'dp-hint' }, 'Vorrang der Plätze steht oben bei den Plätzen.'),
+			h('div', { class: 'dp-sub' }, 'Aufrücken'), rulesBox,
+			h('label', { class: 'dp-switch' }, shared, h('span', {}, `Teamkalender „Dienstplan – ${(s && s.name) || 'Name des Dienstes'}“ für alle Mitglieder führen`)),
+			S().sharedAll ? h('p', { class: 'dp-hint' }, 'Es gibt schon den gemeinsamen Kalender „Dienstplan“ (Mehr → Einstellungen) – ein Teamkalender zeigt die Termine dann doppelt.') : null,
+			h('div', { class: 'dp-row-end' },
+				!isNew && lead ? btn('Löschen', async () => {
+					if (await ask('Dienst löschen?', `„${s.name}“ mit allen Einteilungen, Mitglieder-Einstellungen und Paaren löschen? Termine bleiben, brauchen diesen Dienst aber nicht mehr.`, 'Löschen', true)) {
+						const r = await act(() => api('DELETE', '/services/' + s.id), 'Dienst gelöscht')
+						if (r) { ui.svcEdit = null; ui.svcs = ui.svcs.filter((x) => x !== s.id); closeSheet(); renderView() }
+					}
+				}, 'is-danger') : null,
+				btn('Speichern', async () => {
+					const pos = posList.map((x) => x.trim()).filter(Boolean)
+					const nm = name.value.trim()
+					if (lead && !nm) { toast('Bitte einen Namen angeben.', true); return }
+					// Farbe/Vorrang zu den Plätzen mit Namen (leere Zeilen fallen weg)
+					const keep = posList.map((x, i) => x.trim() ? i : -1).filter((i) => i >= 0)
+					const body = { id: s ? s.id : 0, color: col.get(), positions: pos.length ? pos : [nm], period: period.value, newbieRule: newbie.checked, fixedPositions: fixedPos.checked, minGapDays: +gap.value, sharedCalendar: shared.checked,
+						posColors: keep.map((i) => posCol[i]), posPrio: keep.map((i) => posPrio[i]), rhythm: rhythm.value, rhythmWeeks: +rWeeks.value || 0,
+						rules: rules.filter((r) => r.from !== r.to && r.from <= pos.length && r.to <= pos.length) }
+					if (lead) Object.assign(body, { priority: +prio.value, name: nm, groups: groups.map((g) => ({ gid: g.gid, positions: g.positions.filter((x) => x <= pos.length) })), managers: managers.map((m) => m.uid) })
+					if (s && pos.length < s.positions.length && !await ask('Plätze entfernen?', 'Einteilungen auf den entfernten Plätzen werden gelöscht.', 'Weiter', true)) return
+					const r = await act(() => api('POST', '/services', body), 'Gespeichert')
+					if (r) { ui.svcEdit = r.id; closeSheet(); renderView() }
+				}, 'is-primary')))
+	}
+
+	function moreSettings() {
+		const out = []
+		if (S().isAdmin) {
+			const leads = S().leads.map((m) => ({ uid: m.uid, name: m.name }))
+			const mlist = h('ul', { class: 'dp-list' })
+			const drawM = () => mlist.dpFill(...(leads.length ? leads.map((m, i) => h('li', {}, h('span', { class: 'dp-grow' }, m.name),
+				h('button', { class: 'dp-btn is-small is-ghost', onclick: () => { leads.splice(i, 1); drawM() } }, 'Entfernen'))) : [h('li', { class: 'is-muted' }, 'Keine – nur Nextcloud-Admins.')]))
+			drawM()
+			out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Gesamtverantwortliche'),
+				h('p', { class: 'dp-hint' }, 'Legen Dienste und Termine an und können alle Dienste planen. Nextcloud-Admins sind es immer. Verantwortliche einzelner Dienste stehen beim jeweiligen Dienst.'),
+				mlist, userSearch((u) => { if (!leads.find((m) => m.uid === u.uid)) leads.push(u); drawM() }, 'Person hinzufügen …'),
+				h('div', { class: 'dp-row-end' }, btn('Speichern', () => act(() => api('POST', '/settings', { leads: leads.map((m) => m.uid) }), 'Gespeichert'), 'is-primary'))))
+		}
+		if (S().isAdmin && B.holidayPrefs) {
+			const p = B.holidayPrefs
+			const sel = h('select', {}, h('option', { value: '' }, 'Keins'), ...Object.entries(p.states).map(([k, n]) => h('option', { value: k }, n)))
+			sel.value = p.default || ''
+			const stand = h('p', { class: 'dp-hint' }, p.ferienStand ? `Schulferien zuletzt geladen: ${new Date(p.ferienStand * 1000).toLocaleString('de-DE')} (von openholidaysapi.org, wöchentlich automatisch).` : 'Schulferien noch nicht geladen – das passiert automatisch beim ersten Anzeigen bzw. wöchentlich.')
+			out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Feiertage & Ferien'),
+				h('p', { class: 'dp-hint' }, 'Voreinstellung für alle. Jede Person kann unter „Meine“ ein anderes Bundesland wählen oder die Anzeige abschalten.'),
+				h('div', { class: 'dp-form' }, field('Bundesland (Voreinstellung)', sel, 'is-wide')), stand,
+				h('div', { class: 'dp-row-end' },
+					btn('Ferien jetzt neu laden', async () => {
+						const r = await act(() => api('POST', '/holidays/refresh', {}), 'Schulferien geladen')
+						if (r) { B.holidayPrefs = r.prefs; B.holidays = r.holidays; renderView() }
+					}, 'is-small'),
+					btn('Speichern', async () => {
+						const r = await act(() => api('POST', '/settings', { holidayState: sel.value }), 'Gespeichert')
+						if (r) { try { const x = await api('GET', '/holidays'); B.holidayPrefs = x.prefs; B.holidays = x.holidays } catch (e) { /* kommt mit dem nächsten Laden */ } renderView() }
+					}, 'is-primary'))))
+		}
+		if (isLead()) {
+			// gemeinsamer Nextcloud-Kalender: ein Eintrag je Termin mit allen Diensten
+			const on = h('input', { type: 'checkbox', checked: !!S().sharedAll })
+			const anyTeam = services().some((x) => x.sharedCalendar)
+			const teamOff = h('input', { type: 'checkbox', checked: true })
+			const offRow = h('label', { class: 'dp-switch' }, teamOff, h('span', {}, 'Teamkalender der einzelnen Dienste dabei abschalten (sonst steht jeder Termin mehrfach im Kalender)'))
+			const syncOff = () => { offRow.hidden = !on.checked || !anyTeam }
+			on.addEventListener('change', syncOff); syncOff()
+			out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Nextcloud-Kalender'),
+				h('label', { class: 'dp-switch' }, on, h('span', {}, 'Ein gemeinsamer Kalender „Dienstplan“ für alle Dienste – ein Eintrag je Termin')),
+				h('p', { class: 'dp-hint' }, 'Im Eintrag stehen alle Dienste mit ihren Plätzen, z. B. „Tontechnik – Mischpult: …, Aufnahme: …“. Geteilt (nur lesen) mit allen Gruppen und Mitgliedern aller Dienste.'
+					+ (S().sharedAll ? ` Eingeschaltet, Kalender gehört ${S().sharedAll}.` : '') + ' Der eigene Kalender „Dienstplan“ jeder Person (nur eigene Dienste) bleibt unabhängig davon.'),
+				offRow,
+				h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
+					const r = await act(() => api('POST', '/sharedcalendar', { on: on.checked, teamOff: on.checked && anyTeam && teamOff.checked }), 'Gespeichert')
+					if (r) renderView()
+				}, 'is-primary'))))
+			// Termine, die in der Kalender-App im Team- bzw. gemeinsamen Kalender angelegt werden
+			const imp = h('select', {}, ...[['create', 'nur anlegen – einteilen und freigeben im Dienstplan'], ['draft', 'anlegen und gleich einteilen (Entwurf)'], ['publish', 'anlegen, einteilen und gleich freigeben']]
+				.map(([v, l]) => h('option', { value: v, selected: (S().calImport || 'create') === v }, l)))
+			out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Termine aus der Kalender-App'),
+				h('p', { class: 'dp-hint' }, 'Wer einen Teamkalender „Dienstplan – …“ bzw. den gemeinsamen Kalender besitzt, kann dort in der Nextcloud-Kalender-App Termine anlegen. '
+					+ 'Sie kommen automatisch in den Dienstplan: aus dem Teamkalender mit diesem Dienst, aus dem gemeinsamen Kalender ohne Dienst (Dienste hier wählen). '
+					+ 'Verschieben im Kalender verschiebt den Termin, Löschen sagt ihn ab. Eine Serie wird in einzelne Termine (6 Monate) aufgeteilt.'),
+				field('Neue Termine aus dem Teamkalender', imp, 'is-wide'),
+				h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
+					const r = await act(() => api('POST', '/calimport', { mode: imp.value }), 'Gespeichert')
+					if (r) renderView()
+				}, 'is-primary'))))
+		}
+		const testOut = h('p', { class: 'dp-hint' })
+		out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Benachrichtigungen prüfen'),
+			h('p', { class: 'dp-hint' }, 'Schickt dir eine Nextcloud-Benachrichtigung und eine E-Mail.'),
+			btn('Testnachricht an mich', async () => {
+				try { const r = await api('POST', '/notify/test', {}); testOut.textContent = 'Benachrichtigung gesendet. ' + (r.mail ? `E-Mail an ${r.email} gesendet.` : (r.email ? 'E-Mail fehlgeschlagen (Mailserver prüfen).' : 'Keine E-Mail-Adresse im Profil.')) } catch (e) { toast(e.message, true) }
+			}, 'is-small'), testOut))
+		return out
+	}
+
+	const lsGet = (k, d = '') => { try { const v = localStorage.getItem(k); return v === null ? d : v } catch (e) { return d } }
+	const lsSet = (k, v) => { try { localStorage.setItem(k, v) } catch (e) { /* egal */ } }
+	function printOpen(from, to, drafts, service, list = null, pos = null) {
+		const sv = list ? (list.length === 1 ? list[0] : null) : (service !== undefined ? service : svcOne())
+		const each = lsGet('dienstplan:printEach', '0') === '1'
+		const q = new URLSearchParams({ from, to, mine: ui.mine && !each ? '1' : '', drafts: drafts && isManager() ? '1' : '', service: sv ? String(sv) : '' })
+		q.set('mark', lsGet('dienstplan:printMark', '1') === '0' ? '0' : '1')
+		if (each) q.set('each', '1')
+		// einzelne Plätze (z. B. nur „Aufnahme“)
+		const pv = pos !== null ? pos : lsGet('dienstplan:printPos')
+		if (pv) q.set('pos', pv)
+		let lay = null
+		try { lay = localStorage.getItem('dienstplan:printLayout') } catch (e) { /* egal */ }
+		if (lay) q.set('layout', lay)
+		if (list && list.length > 1 && list.length < services().length) q.set('services', list.join(','))
+		// mehrere Dienste: aus dem Dienst-Filter, sonst die zuletzt beim Drucken gewählten
+		if (!sv && !list) {
+			let multi = ui.svcs.length > 1 ? ui.svcs.join(',') : ''
+			if (!multi) { try { multi = localStorage.getItem('dienstplan:printServices') || '' } catch (e) { /* egal */ } }
+			if (multi) q.set('services', multi)
+		}
+		try { const pp = localStorage.getItem('dienstplan:printPaper'), po = localStorage.getItem('dienstplan:printOrient'); if (pp) q.set('paper', pp); if (po) q.set('orient', po) } catch (e) { /* egal */ }
+		q.set('ret', '1')
+		q.set('back', P.standalone || isStandalone() ? 'app' : 'page')
+		saveUi()
+		if (!sheetEl.hidden) closeSheet(true)
+		window.location.href = P.base + '/print?' + q.toString()
+	}
+
+	/** Mehr → Drucken: Zeitraum, Dienste, Ansicht, eigene markieren, für jede Person einzeln */
+	function morePrint() {
+		const from = h('input', { type: 'date', value: ui.printFrom || todayIso(), onchange: (e) => { ui.printFrom = e.target.value } })
+		const to = h('input', { type: 'date', value: ui.printTo || isoAddMonths(todayIso(), 3), onchange: (e) => { ui.printTo = e.target.value } })
+		const stored = lsGet('dienstplan:printServices').split(',').map(Number).filter((id) => svcById(id))
+		// Dienst ↔ Plätze gekoppelt: Dienst aus → Plätze aus, Dienst an → alle Plätze an; Platz an → Dienst an, letzter Platz aus → Dienst aus
+		let posBoxes = []
+		const pick = servicePicker(!svcAll() ? ui.svcs.slice() : (stored.length ? stored : services().map((s) => s.id)), services(), (sid, on, el) => {
+			if (!on && !pick.get().length) { el.checked = true; toast('Mindestens einen Dienst wählen', true); return }
+			const pb = posBoxes.find((x) => x.sv.id === sid)
+			if (pb) for (const b of pb.boxes) b.el.checked = on
+		})
+		const layouts = [['table', 'Tabelle'], ['calendar', 'Kalender'], ['weeks', 'Wochen (nur Wochendienste)'], ['people', 'Je Person']]
+		const lay = h('select', {}, ...layouts.map(([k, l]) => h('option', { value: k }, l)))
+		lay.value = lsGet('dienstplan:printLayout', 'table')
+		const posStored = new Set(lsGet('dienstplan:printPos').split(',').filter(Boolean))
+		const svcSel = new Set(pick.get())
+		posBoxes = services().filter((sv) => sv.positions.length > 1).map((sv) => {
+			const any = [...posStored].some((k) => +k.split(':')[0] === sv.id)
+			const boxes = sv.positions.map((pn, i) => ({ key: sv.id + ':' + (i + 1), pn, i: i + 1, el: h('input', { type: 'checkbox', checked: svcSel.has(sv.id) && (!any || posStored.has(sv.id + ':' + (i + 1))) }) }))
+			for (const b of boxes) b.el.addEventListener('change', () => {
+				const on = pick.get().includes(sv.id)
+				if (!boxes.some((x) => x.el.checked)) {
+					if (pick.get().length <= 1) { b.el.checked = true; toast('Mindestens einen Dienst wählen', true); return }
+					pick.set(sv.id, false) // letzter Platz aus → Dienst aus
+				} else if (b.el.checked && !on) {
+					pick.set(sv.id, true) // Platz an → Dienst an, nur dieser Platz
+					for (const x of boxes) x.el.checked = x === b
+				}
+			})
+			return { sv, boxes }
+		})
+		const posGet = () => posBoxes.flatMap(({ sv, boxes }) => !pick.get().includes(sv.id) || boxes.every((b) => b.el.checked) || !boxes.some((b) => b.el.checked) ? [] : boxes.filter((b) => b.el.checked).map((b) => b.key)).join(',')
+		const mark = h('input', { type: 'checkbox', checked: lsGet('dienstplan:printMark', '1') !== '0' })
+		const each = h('input', { type: 'checkbox', checked: lsGet('dienstplan:printEach', '0') === '1' })
+		const mine = h('input', { type: 'checkbox', checked: !!ui.mine })
+		const sync = () => { mine.disabled = mark.disabled = each.checked; mine.closest('label') && mine.closest('label').classList.toggle('is-disabled', each.checked); mark.closest('label') && mark.closest('label').classList.toggle('is-disabled', each.checked) }
+		each.addEventListener('change', sync)
+		const go = () => {
+			const list = pick.get()
+			if (!list.length) { toast('Mindestens einen Dienst wählen', true); return }
+			lsSet('dienstplan:printLayout', lay.value)
+			lsSet('dienstplan:printMark', mark.checked ? '1' : '0')
+			lsSet('dienstplan:printEach', each.checked ? '1' : '0')
+			lsSet('dienstplan:printServices', list.length === services().length ? '' : list.join(','))
+			const pv = posGet()
+			lsSet('dienstplan:printPos', pv)
+			ui.mine = mine.checked
+			printOpen(from.value, to.value, true, null, list, pv)
+		}
+		const out = [
+			h('section', { class: 'dp-card' }, h('h3', {}, 'Drucken / PDF'),
+				h('div', { class: 'dp-form' }, field('Von', from), field('Bis', to), field('Ansicht', lay)),
+				h('div', { class: 'dp-field' }, h('span', { class: 'dp-label' }, 'Dienste'), pick.el),
+				posBoxes.length ? h('div', { class: 'dp-field dp-print-places' }, h('span', { class: 'dp-label' }, 'Plätze (z. B. nur „Aufnahme“)'),
+					...posBoxes.map(({ sv, boxes }) => h('div', { class: 'dp-ov-place' }, h('span', { class: 'dp-ov-place-s' }, h('i', { class: 'dp-dot', style: { background: svcColor(sv.id) } }), sv.name + ':'),
+						...boxes.map((b) => h('label', { class: 'dp-chipbtn' }, b.el, h('i', { class: 'dp-dot', style: { background: slotColor(sv.id, b.i) } }), b.pn))))) : null,
+				h('label', { class: 'dp-switch' }, mine, h('span', {}, 'Nur meine Dienste')),
+				h('label', { class: 'dp-switch' }, mark, h('span', {}, 'Eigene Dienste markieren')),
+				h('label', { class: 'dp-switch' }, each, h('span', {}, 'Für jede Person einzeln drucken')),
+				h('p', { class: 'dp-hint dp-switch-hint' }, 'Für jede eingeteilte Person ein eigener Ausdruck des ganzen Plans, jeweils mit ihren Diensten markiert (jede Person beginnt auf einer neuen Seite). Bei „Je Person“: jede Person auf eigenen Seiten.'),
+				h('div', { class: 'dp-row-end' }, btn('Druckansicht öffnen', go, 'is-primary', { offlineOk: false }))),
+		]
+		requestAnimationFrame(sync)
+		return out
+	}
+
+	function moreApp() {
+		const standalone = P.standalone || isStandalone()
+		return [
+			h('section', { class: 'dp-card' }, h('h3', {}, 'Als App'),
+				standalone ? h('p', { class: 'dp-hint' }, 'Du nutzt die installierte App.') : h('p', { class: 'dp-hint' }, 'Den Dienstplan als App auf Handy oder PC installieren – startet direkt und funktioniert auch ohne Internet (nur ansehen).'),
+				!standalone ? h('div', { class: 'dp-row' },
+					h('button', { class: 'dp-btn is-primary', onclick: install }, svg(ICON.install, 18), 'Als App installieren'),
+					h('button', { class: 'dp-btn', onclick: installSheet }, 'Anleitung anzeigen')) : h('a', { class: 'dp-btn', href: P.embeddedUrl }, 'In Nextcloud öffnen'),
+				!standalone && installState().dismissed ? h('button', { class: 'dp-link', style: { marginLeft: 0 }, onclick: () => { save(INSTALL_KEY, Object.assign(installState(), { dismissed: false })); renderBanner() } }, 'Hinweis-Balken wieder anzeigen') : null),
+			h('section', { class: 'dp-card' }, h('h3', {}, 'Offline-Daten'),
+				h('p', { class: 'dp-hint' }, `Gespeichert: ${fmtIso(B.range.from)} bis ${fmtIso(B.range.to)} · Stand ${new Date(B.saved * 1000).toLocaleString('de-DE')}`),
+				h('div', { class: 'dp-row' }, btn('Jetzt aktualisieren', () => refresh(false), '', { offlineOk: false })),
+				h('p', { class: 'dp-hint' }, `Version ${P.version}`)),
+		]
+	}
+
+	// ------------------------------------------------------------ Installieren
+	function showInstall() { return !isStandalone() && !installState().installed }
+	function renderBanner() {
+		if (!bannerEl) return
+		const st = installState()
+		if (!showInstall() || st.dismissed) { bannerEl.dpFill(); return }
+		bannerEl.dpFill(h('div', { class: 'dp-banner' },
+			h('span', { class: 'dp-banner-ic' }, svg(ICON.install, 22)),
+			h('div', { class: 'dp-grow' }, h('strong', {}, 'Dienstplan als App installieren'), h('div', {}, 'Startet direkt vom Startbildschirm und funktioniert auch ohne Internet.')),
+			h('button', { class: 'dp-btn is-small is-primary', onclick: install }, 'Installieren'),
+			h('button', { class: 'dp-icon-btn', 'aria-label': 'Hinweis ausblenden', title: 'Nicht mehr anzeigen', onclick: () => { save(INSTALL_KEY, Object.assign(installState(), { dismissed: true })); renderBanner() } }, svg(ICON.close, 18))))
+	}
+
+	function browserInfo() {
+		const ua = navigator.userAgent
+		const ios = /iphone|ipad|ipod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+		const android = /android/i.test(ua)
+		const samsung = /SamsungBrowser/i.test(ua)
+		const edge = /Edg(A|iOS)?\//.test(ua)
+		const firefox = /Firefox|FxiOS/i.test(ua)
+		const chrome = /Chrome|CriOS/i.test(ua) && !edge && !samsung
+		const safari = /Safari/i.test(ua) && !chrome && !edge && !firefox && !samsung && !/CriOS|FxiOS/.test(ua)
+		return { ios, android, samsung, edge, firefox, chrome, safari, mac: /Macintosh/.test(ua) && !ios }
+	}
+
+	function installSteps() {
+		const b = browserInfo()
+		const step = (...t) => h('li', {}, ...t)
+		const k = (t) => h('strong', {}, t)
+		if (b.ios) {
+			return { title: b.safari ? 'Safari auf iPhone / iPad' : 'iPhone / iPad', steps: [
+				!b.safari ? step('Am einfachsten in ', k('Safari'), ' öffnen (in Chrome geht es ab iOS 16.4 genauso).') : null,
+				step('Unten (iPhone) bzw. oben (iPad) auf ', k('Teilen'), ' tippen – das Quadrat mit dem Pfeil nach oben.'),
+				step('Nach unten scrollen und ', k('„Zum Home-Bildschirm“'), ' wählen.'),
+				step('Oben rechts auf ', k('„Hinzufügen“'), ' tippen. Der Dienstplan erscheint als App auf dem Home-Bildschirm.')] }
+		}
+		if (b.safari && b.mac) {
+			return { title: 'Safari auf dem Mac', steps: [
+				step('In der Menüleiste ', k('Ablage → „Zum Dock hinzufügen …“'), ' wählen (oder in der Symbolleiste ', k('Teilen → „Zum Dock hinzufügen“'), ').'),
+				step('Namen bestätigen und ', k('„Hinzufügen“'), ' klicken. Die App liegt danach im Dock und im Programme-Ordner.'),
+				step('Benötigt macOS Sonoma (14) oder neuer.')] }
+		}
+		if (b.samsung) {
+			return { title: 'Samsung Internet', steps: [
+				step('Unten rechts auf ', k('Menü ☰'), ' tippen.'),
+				step(k('„Seite hinzufügen zu“ → „Startbildschirm“'), ' wählen.')] }
+		}
+		if (b.firefox && b.android) {
+			return { title: 'Firefox auf Android', steps: [
+				step('Oben rechts auf ', k('⋮'), ' tippen.'),
+				step(k('„Installieren“'), ' bzw. ', k('„Zum Startbildschirm hinzufügen“'), ' wählen.')] }
+		}
+		if (b.firefox) {
+			return { title: 'Firefox am Computer', steps: [
+				step('Firefox kann Web-Apps am Computer nicht installieren.'),
+				step('Bitte diese Seite in ', k('Chrome'), ', ', k('Edge'), ' oder (am Mac) ', k('Safari'), ' öffnen und dort installieren.')] }
+		}
+		if (b.edge) {
+			return { title: 'Microsoft Edge', steps: [
+				step('In der Adressleiste auf das Symbol ', k('„App verfügbar“'), ' klicken – oder'),
+				step(k('Menü … → Apps → „Diese Website als App installieren“'), ' wählen.')] }
+		}
+		if (b.android) {
+			return { title: 'Chrome auf Android', steps: [
+				step('Oben rechts auf ', k('⋮'), ' tippen.'),
+				step(k('„App installieren“'), ' wählen und im Fenster ', k('„Installieren“'), ' tippen (nicht „Verknüpfung erstellen“).'),
+				step('Falls schon eine ältere Version mit Browserleiste installiert ist: diese vorher vom Startbildschirm entfernen.')] }
+		}
+		return { title: 'Chrome am Computer', steps: [
+			step('In der Adressleiste rechts auf das Symbol ', k('„Installieren“'), ' (Bildschirm mit Pfeil) klicken – oder'),
+			step(k('Menü ⋮ → „Streamen, speichern und teilen“ → „Seite als App installieren …“'), ' wählen.')] }
+	}
+
+	function installSheet() {
+		const s = installSteps()
+		const promptBox = h('div', {})
+		const drawPrompt = () => promptBox.dpFill(installPrompt
+			? h('button', { class: 'dp-big dp-big-primary', onclick: () => doPrompt() }, h('strong', {}, 'Jetzt installieren'), h('span', {}, 'Dein Browser kann den Dienstplan direkt installieren.'))
+			: null)
+		drawPrompt()
+		installSheet.redraw = drawPrompt
+		openSheet('Als App installieren',
+			h('div', { class: 'dp-install-head' }, h('img', { src: P.icon192 || P.icon, alt: '', width: 64, height: 64 }),
+				h('div', {}, h('strong', {}, 'Dienstplan'), h('div', { class: 'dp-hint' }, 'Startet vom Startbildschirm, ohne Browserleiste, und zeigt den Plan auch ohne Internet.'))),
+			promptBox,
+			h('div', { class: 'dp-sub' }, installPrompt ? 'Falls nichts passiert – so geht es von Hand' : 'So geht es: ' + s.title),
+			h('ol', { class: 'dp-steps' }, ...s.steps.filter(Boolean)),
+			h('details', { class: 'dp-other' }, h('summary', {}, 'Anleitung für andere Browser'),
+				h('p', { class: 'dp-hint' }, h('strong', {}, 'iPhone/iPad (Safari): '), 'Teilen → „Zum Home-Bildschirm“ → „Hinzufügen“.'),
+				h('p', { class: 'dp-hint' }, h('strong', {}, 'Mac (Safari, ab macOS 14): '), 'Ablage → „Zum Dock hinzufügen …“.'),
+				h('p', { class: 'dp-hint' }, h('strong', {}, 'Android (Chrome): '), '⋮ → „App installieren“.'),
+				h('p', { class: 'dp-hint' }, h('strong', {}, 'Computer (Chrome/Edge): '), 'Installieren-Symbol in der Adressleiste.'),
+				h('p', { class: 'dp-hint' }, h('strong', {}, 'Firefox am Computer: '), 'nicht möglich – bitte Chrome, Edge oder Safari nutzen.')))
+	}
+
+	async function doPrompt() {
+		if (!installPrompt) return installSheet()
+		const ev = installPrompt
+		installPrompt = null
+		closeSheet()
+		ev.prompt()
+		try {
+			const choice = await ev.userChoice
+			if (choice && choice.outcome === 'accepted') toast('Wird installiert …')
+		} catch (e) { /* ignorieren */ }
+		renderTop()
+	}
+
+	function install() {
+		if (installPrompt) return doPrompt()
+		// Installieren immer von der App-Seite aus: nur dort gelten eigenes Manifest, Symbol und Startadresse
+		// (Safari übernimmt beim „Zum Home-Bildschirm“ die gerade offene Seite)
+		if (!P.standalone) {
+			window.location.href = P.appUrl + '?install=1'
+			return
+		}
+		installSheet()
+	}
+
+	// ------------------------------------------------------------ Start
+	window.addEventListener('beforeinstallprompt', (e) => {
+		e.preventDefault()
+		// nur auf der App-Seite direkt installieren – dort gilt sicher unser Manifest
+		if (!P.standalone) return
+		installPrompt = e
+		if (installSheet.redraw && !sheetEl.hidden) installSheet.redraw()
+		if (ui.tab === 'more') renderView()
+	})
+	window.addEventListener('appinstalled', () => {
+		save(INSTALL_KEY, Object.assign(installState(), { installed: true }))
+		installPrompt = null
+		toast('Als App installiert')
+		renderTop()
+	})
+
+	function registerWorker() {
+		if (!('serviceWorker' in navigator) || !P.swUrl) return
+		const q = new URLSearchParams({ app: P.appUrl, css: P.css, js: P.js, icon: P.icon })
+		navigator.serviceWorker.register(P.swUrl + '?' + q.toString()).then((reg) => {
+			if (reg.active) reg.active.postMessage('warm')
+		}).catch(() => { /* ohne Worker geht alles außer Offline-Start */ })
+	}
+
+	async function start() {
+		shell()
+		B = load(STORE_KEY)
+		if (B && !(B.state && B.state.services)) B = null // altes Datenformat
+		if (B) render()
+		try {
+			await refresh(true)
+		} catch (e) {
+			viewEl.dpFill(h('div', { class: 'dp-empty' },
+				h('p', {}, authProblem ? 'Bitte melde dich bei Nextcloud an.' : 'Keine Verbindung und noch keine gespeicherten Daten.'),
+				authProblem ? h('a', { class: 'dp-btn is-primary', href: P.loginUrl }, 'Anmelden') : h('button', { class: 'dp-btn', onclick: () => start() }, 'Erneut versuchen')))
+			renderTop()
+		}
+		registerWorker()
+		if (P.standalone && new URLSearchParams(location.search).get('install') === '1' && !isStandalone()) {
+			history.replaceState(null, '', location.pathname)
+			setTimeout(installSheet, 600)
+		}
+		document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && online && B && Date.now() / 1000 - B.saved > 120) refresh(true) })
+	}
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start)
+	else start()
+})()

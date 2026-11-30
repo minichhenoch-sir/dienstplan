@@ -1,0 +1,286 @@
+<?php
+declare(strict_types=1);
+
+namespace OCA\Dienstplan\Service;
+
+use OCA\Dienstplan\AppInfo\Application;
+use OCA\Dienstplan\Db\Store;
+use OCP\DB\QueryBuilder\IQueryBuilder;
+use OCP\IConfig;
+use OCP\IDBConnection;
+use OCP\IURLGenerator;
+use OCP\IUserManager;
+use OCP\Mail\IMailer;
+use OCP\Notification\IManager as INotificationManager;
+use Psr\Log\LoggerInterface;
+
+/** Nextcloud-Benachrichtigungen und E-Mails. Fehler beim Senden brechen nie die eigentliche Aktion ab. */
+class NotifyService {
+    private const WD = ['', 'Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'];
+
+    public function __construct(
+        private INotificationManager $notifications,
+        private IMailer $mailer,
+        private IUserManager $users,
+        private IConfig $config,
+        private IURLGenerator $url,
+        private IDBConnection $db,
+        private Settings $settings,
+        private TeamService $teams,
+        private Store $store,
+        private LoggerInterface $logger,
+    ) {
+    }
+
+    // ---------------------------------------------------------- Einstellungen
+
+    public function prefs(string $uid): array {
+        if (Settings::isExternal($uid)) {
+            // Person ohne Konto: Mails (falls Adresse hinterlegt), Erinnerung 1 Tag vorher
+            return ['mail' => true, 'reminders' => [24 * 60], 'email' => $this->settings->email($uid)];
+        }
+        $r = json_decode($this->config->getUserValue($uid, Settings::APP, 'reminders', 'null'), true);
+        return [
+            'mail' => $this->config->getUserValue($uid, Settings::APP, 'notify_mail', '1') === '1',
+            'reminders' => is_array($r) ? array_values(array_map('intval', $r)) : [24 * 60],
+            'email' => $this->users->get($uid)?->getEMailAddress(),
+        ];
+    }
+
+    /** @param int[] $reminders Minuten vor Beginn */
+    public function savePrefs(string $uid, bool $mail, array $reminders): void {
+        $r = array_values(array_unique(array_filter(array_map('intval', $reminders), fn ($m) => $m >= 5 && $m <= 14 * 24 * 60)));
+        sort($r);
+        $this->config->setUserValue($uid, Settings::APP, 'notify_mail', $mail ? '1' : '0');
+        $this->config->setUserValue($uid, Settings::APP, 'reminders', json_encode(array_slice($r, 0, 5)));
+    }
+
+    // ---------------------------------------------------------------- Senden
+
+    public function when(int $ts): string {
+        $d = (new \DateTimeImmutable('@' . $ts))->setTimezone($this->settings->timezone());
+        return self::WD[(int)$d->format('N')] . ' ' . $d->format('d.m.Y') . ', ' . $d->format('H:i') . ' Uhr';
+    }
+
+    private function link(): string {
+        return $this->url->linkToRouteAbsolute(Application::APP_ID . '.page.index');
+    }
+
+    /**
+     * @param string $object Kennung für spätere Aufräumarbeiten (z. B. "swap")
+     */
+    public function send(string $uid, string $subject, string $text, string $long = '', string $object = 'plan', string $objectId = '0', bool $mail = true): void {
+        if (Settings::isExternal($uid)) {
+            // Person ohne Konto: keine Nextcloud-Benachrichtigung, nur Mail (wenn Adresse hinterlegt)
+            if ($mail) {
+                $this->mail($uid, $text, $long);
+            }
+            return;
+        }
+        if ($uid === '' || !$this->users->userExists($uid)) {
+            return;
+        }
+        try {
+            $n = $this->notifications->createNotification();
+            $n->setApp(Application::APP_ID)
+                ->setUser($uid)
+                ->setDateTime(new \DateTime())
+                ->setObject($object, $objectId)
+                ->setSubject($subject, ['text' => mb_substr($text, 0, 240), 'long' => mb_substr($long, 0, 3000)])
+                ->setLink($this->link());
+            $this->notifications->notify($n);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Benachrichtigung an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
+        }
+        if ($mail && $this->prefs($uid)['mail']) {
+            $this->mail($uid, $text, $long);
+        }
+    }
+
+    public function mail(string $uid, string $text, string $long = ''): bool {
+        $ext = Settings::isExternal($uid);
+        $to = $this->settings->email($uid);
+        if (!$to) {
+            return false;
+        }
+        try {
+            $tpl = $this->mailer->createEMailTemplate(Application::APP_ID . '.notice', []);
+            $tpl->setSubject('Dienstplan: ' . $text);
+            $tpl->addHeader();
+            $tpl->addHeading('Dienstplan');
+            $tpl->addBodyText($text);
+            foreach (array_filter(explode("\n", $long)) as $line) {
+                $tpl->addBodyText($line);
+            }
+            if (!$ext) {
+                $tpl->addBodyButton('Dienstplan öffnen', $this->link()); // ohne Konto: kein Zugang zur App
+            }
+            $tpl->addFooter();
+            $msg = $this->mailer->createMessage();
+            $msg->setTo([$to => $this->settings->displayName($uid)]);
+            $msg->useTemplate($tpl);
+            $this->mailer->send($msg);
+            return true;
+        } catch (\Throwable $e) {
+            $this->logger->warning('E-Mail an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
+            return false;
+        }
+    }
+
+    public function dismiss(string $object, string $objectId, ?string $uid = null): void {
+        try {
+            $n = $this->notifications->createNotification();
+            $n->setApp(Application::APP_ID)->setObject($object, $objectId);
+            if ($uid) {
+                $n->setUser($uid);
+            }
+            $this->notifications->markProcessed($n);
+        } catch (\Throwable) {
+        }
+    }
+
+    /** Verantwortliche eines Dienstes informieren (ohne die Beteiligten). */
+    public function toManagers(?int $serviceId, string $subject, string $text, string $long = '', array $except = []): void {
+        foreach ($this->teams->notifyManagers($serviceId) as $m) {
+            if (!in_array($m, $except, true)) {
+                $this->send($m, $subject, $text, $long);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- Anlässe
+
+    public function slot(array $ev, int $sid, int $pos): string {
+        return '„' . $this->teams->slotLabel($sid, $pos) . '“ – ' . $ev['title'] . ', ' . (!empty($ev['allweek']) ? $this->week($ev['start']) : $this->when($ev['start']));
+    }
+
+    /** „Woche Mo 09.11. – So 15.11.2026“ */
+    public function week(int $ts): string {
+        $d = (new \DateTimeImmutable('@' . $ts))->setTimezone($this->settings->timezone());
+        return 'Woche Mo ' . $d->format('d.m.') . ' – So ' . $d->modify('+6 days')->format('d.m.Y');
+    }
+
+    /**
+     * Nach dem Freigeben: jede Person bekommt eine Übersicht ihrer neuen Dienste.
+     * @param array<int,int[]> $published event_id => service_ids
+     */
+    public function published(array $published): void {
+        if (!$published) {
+            return;
+        }
+        $per = [];
+        $assign = $this->store->assignments(array_keys($published));
+        foreach ($published as $id => $sids) {
+            $ev = $this->store->event($id);
+            if (!$ev || $ev['cancelled']) {
+                continue;
+            }
+            foreach ($sids as $sid) {
+                foreach ($assign[$id][$sid] ?? [] as $pos => $uid) {
+                    $per[$uid][] = $this->slot($ev, $sid, $pos);
+                }
+            }
+        }
+        foreach ($per as $uid => $lines) {
+            $n = count($lines);
+            $this->send($uid, 'published', 'Neuer Dienstplan: Du hast ' . $n . ' neue' . ($n === 1 ? 'n Dienst' : ' Dienste') . '.', implode("\n", $lines), 'plan', (string)time());
+        }
+    }
+
+    public function assignmentChanged(array $ev, int $sid, int $pos, ?string $old, ?string $new, string $by): void {
+        if (empty($ev['svc'][$sid]) || $ev['end'] < time() || $old === $new) {
+            return;
+        }
+        if ($old && $old !== $by) {
+            $this->send($old, 'changed', 'Du bist nicht mehr eingeteilt: ' . $this->slot($ev, $sid, $pos), 'Geändert von ' . $this->settings->displayName($by) . '.');
+        }
+        if ($new && $new !== $by) {
+            $this->send($new, 'changed', 'Neuer Dienst für dich: ' . $this->slot($ev, $sid, $pos), 'Eingeteilt von ' . $this->settings->displayName($by) . '.');
+        }
+    }
+
+    public function eventCancelled(array $ev, bool $cancelled): void {
+        if ($ev['end'] < time()) {
+            return;
+        }
+        foreach ($this->store->assignments([$ev['id']])[$ev['id']] ?? [] as $sid => $a) {
+            if (empty($ev['svc'][$sid])) {
+                continue;
+            }
+            foreach ($a as $pos => $uid) {
+                $this->send($uid, 'cancelled', ($cancelled ? 'Abgesagt: ' : 'Findet doch statt: ') . $this->slot($ev, $sid, $pos));
+            }
+        }
+    }
+
+    /** Termin verschoben (Datum/Uhrzeit): alle Eingeteilten der freigegebenen Dienste benachrichtigen */
+    public function eventMoved(array $ev, int $oldStart): void {
+        if ($ev['end'] < time() || $ev['cancelled'] || $ev['start'] === $oldStart) {
+            return;
+        }
+        $old = !empty($ev['allweek']) ? $this->week($oldStart) : $this->when($oldStart);
+        foreach ($this->store->assignments([$ev['id']])[$ev['id']] ?? [] as $sid => $a) {
+            if (empty($ev['svc'][$sid])) {
+                continue;
+            }
+            foreach ($a as $pos => $uid) {
+                $this->send($uid, 'moved', 'Verschoben: ' . $this->slot($ev, $sid, $pos), 'Vorher: ' . $old);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- Erinnerungen
+
+    private function markSent(string $key): bool {
+        try {
+            $qb = $this->db->getQueryBuilder();
+            $qb->insert('dp_sent')->values([
+                'skey' => $qb->createNamedParameter($key),
+                'sent' => $qb->createNamedParameter(time(), IQueryBuilder::PARAM_INT),
+            ])->executeStatement();
+            return true;
+        } catch (\Throwable) {
+            return false; // schon gesendet (Primärschlüssel)
+        }
+    }
+
+    /** Fällige Erinnerungen senden. @return int Anzahl */
+    public function sendReminders(int $now): int {
+        $events = array_filter($this->store->events($now, $now + 15 * 86400), fn ($e) => !$e['cancelled'] && in_array(true, $e['svc'], true));
+        $assign = $this->store->assignments(array_column($events, 'id'));
+        $count = 0;
+        foreach ($events as $ev) {
+            foreach ($assign[$ev['id']] ?? [] as $sid => $a) {
+                if (empty($ev['svc'][$sid])) {
+                    continue;
+                }
+                foreach ($a as $pos => $uid) {
+                    $p = $this->prefs($uid);
+                    if (Settings::isExternal($uid) && !$p['email']) {
+                        continue; // ohne Konto und ohne Mail-Adresse: nicht erreichbar
+                    }
+                    // nur die kürzeste fällige Erinnerung senden, ältere fällige nicht nachholen
+                    $due = array_filter($p['reminders'], fn ($m) => $ev['start'] - $m * 60 <= $now);
+                    if (!$due) {
+                        continue;
+                    }
+                    $m = min($due);
+                    if (!$this->markSent("r:{$ev['id']}:$sid:$pos:$uid:$m")) {
+                        continue;
+                    }
+                    foreach ($due as $d) {
+                        $this->markSent("r:{$ev['id']}:$sid:$pos:$uid:$d");
+                    }
+                    $others = array_map(fn ($u) => $this->settings->displayName($u), array_values(array_filter($a, fn ($u, $op) => $op !== $pos, ARRAY_FILTER_USE_BOTH)));
+                    $this->send($uid, 'reminder', 'Erinnerung: ' . $this->slot($ev, $sid, $pos),
+                        $others ? 'Mit ' . implode(', ', $others) . '.' : '', 'reminder', $ev['id'] . ':' . $sid . ':' . $pos);
+                    $count++;
+                }
+            }
+        }
+        // alte Einträge aufräumen
+        $qb = $this->db->getQueryBuilder();
+        $qb->delete('dp_sent')->where($qb->expr()->lt('sent', $qb->createNamedParameter($now - 60 * 86400, IQueryBuilder::PARAM_INT)))->executeStatement();
+        return $count;
+    }
+}
