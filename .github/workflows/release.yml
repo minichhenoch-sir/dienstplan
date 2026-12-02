@@ -1,4 +1,7 @@
-# Veröffentlicht eine neue Version: beim Push eines Tags vX.Y.Z (oder von Hand für einen vorhandenen Tag)
+# Veröffentlicht eine neue Version vollautomatisch (Entscheidung des Nutzers 2026-12-02):
+#  - bei jedem Push auf main, der appinfo/info.xml ändert: steht dort eine Version, für die es
+#    noch keinen Tag vX.Y.Z gibt, wird sie veröffentlicht (Tag + Release werden hier angelegt)
+#  - beim Push eines Tags vX.Y.Z oder von Hand für einen vorhandenen Tag
 #  1. prüft, dass die Version in appinfo/info.xml zum Tag passt
 #  2. baut dienstplan-X.Y.Z.tar.gz (App Store) und dienstplan-X.Y.Z.zip (AppDrop)
 #  3. signiert das tar.gz mit dem App-Schlüssel (Secret APP_PRIVATE_KEY)
@@ -8,6 +11,10 @@ name: Release
 
 on:
   push:
+    branches: [main]
+    paths:
+      - 'appinfo/info.xml'
+      - '.github/workflows/release.yml'
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -22,14 +29,28 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Tag bestimmen
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then TAG="${{ github.event.inputs.tag }}"
+          elif [ "${{ github.ref_type }}" = tag ]; then TAG="${{ github.ref_name }}"
+          else
+            V=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' appinfo/info.xml | head -1)
+            TAG="v$V"
+            if gh release view "$TAG" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "Version $V ist schon veröffentlicht – nichts zu tun."
+              echo "SKIP=1" >> "$GITHUB_ENV"
+            fi
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
       - name: Version prüfen
+        if: env.SKIP != '1'
         run: |
           V="${TAG#v}"
           XML=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' appinfo/info.xml | head -1)
@@ -38,6 +59,7 @@ jobs:
           echo "V=$V" >> "$GITHUB_ENV"
 
       - name: Pakete bauen
+        if: env.SKIP != '1'
         run: |
           mkdir -p build/dienstplan
           tar --exclude=./.git --exclude=./.github --exclude=./screenshots --exclude=./tools --exclude=./build \
@@ -48,6 +70,7 @@ jobs:
           ls -la
 
       - name: Signieren
+        if: env.SKIP != '1'
         env:
           APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
         run: |
@@ -63,12 +86,14 @@ jobs:
           openssl dgst -sha512 -verify build/pub.pem -signature build/sig.bin "build/dienstplan-$V.tar.gz"
 
       - name: GitHub-Release
+        if: env.SKIP != '1'
         run: |
           awk -v v="## $V" 'index($0,v)==1{f=1} f&&/^## /&&index($0,v)!=1{exit} f' CHANGELOG.md > build/notes.md
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Dienstplan $V" --notes-file build/notes.md --verify-tag
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Dienstplan $V" --notes-file build/notes.md --target "$(git rev-parse HEAD)"
           gh release upload "$TAG" "build/dienstplan-$V.tar.gz" "build/dienstplan-$V.zip" --clobber
 
       - name: Im App Store anmelden
+        if: env.SKIP != '1'
         env:
           APPSTORE_TOKEN: ${{ secrets.APPSTORE_TOKEN }}
         run: |
