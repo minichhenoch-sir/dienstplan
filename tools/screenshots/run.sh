@@ -8,6 +8,7 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${1:-$REPO/screenshots}"
+mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"   # absolut, weil unten in den Nextcloud-Ordner gewechselt wird
 NC_VERSION="${NC_VERSION:-latest-35}"
 WORK="$(mktemp -d)"
 PORT=8089

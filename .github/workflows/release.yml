@@ -1,0 +1,83 @@
+# Veröffentlicht eine neue Version: beim Push eines Tags vX.Y.Z (oder von Hand für einen vorhandenen Tag)
+#  1. prüft, dass die Version in appinfo/info.xml zum Tag passt
+#  2. baut dienstplan-X.Y.Z.tar.gz (App Store) und dienstplan-X.Y.Z.zip (AppDrop)
+#  3. signiert das tar.gz mit dem App-Schlüssel (Secret APP_PRIVATE_KEY)
+#  4. legt das GitHub-Release an (Text aus CHANGELOG.md) und hängt beide Pakete an
+#  5. meldet die Version im Nextcloud App Store an (Secret APPSTORE_TOKEN)
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Vorhandener Tag, z. B. v1.0.0'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Version prüfen
+        run: |
+          V="${TAG#v}"
+          XML=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' appinfo/info.xml | head -1)
+          [ "$V" = "$XML" ] || { echo "Tag $TAG passt nicht zur info.xml ($XML)"; exit 1; }
+          grep -q "^## $V" CHANGELOG.md || { echo "Kein Abschnitt '## $V' in CHANGELOG.md"; exit 1; }
+          echo "V=$V" >> "$GITHUB_ENV"
+
+      - name: Pakete bauen
+        run: |
+          mkdir -p build/dienstplan
+          tar --exclude=./.git --exclude=./.github --exclude=./screenshots --exclude=./tools --exclude=./build \
+              --exclude=./.gitignore --exclude=./.gitattributes -cf - . | tar -C build/dienstplan -xf -
+          cd build
+          tar --owner=0 --group=0 --numeric-owner -czf "dienstplan-$V.tar.gz" dienstplan
+          zip -qrX "dienstplan-$V.zip" dienstplan
+          ls -la
+
+      - name: Signieren
+        env:
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          [ -n "$APP_PRIVATE_KEY" ] || { echo "Secret APP_PRIVATE_KEY fehlt"; exit 1; }
+          umask 077
+          printf '%s\n' "$APP_PRIVATE_KEY" > "$RUNNER_TEMP/app.key"
+          openssl dgst -sha512 -sign "$RUNNER_TEMP/app.key" "build/dienstplan-$V.tar.gz" | openssl base64 -A > "build/dienstplan-$V.tar.gz.sig"
+          rm -f "$RUNNER_TEMP/app.key"
+          # Gegenprobe mit dem Zertifikat aus dem Nextcloud-Repo
+          curl -sSfL https://raw.githubusercontent.com/nextcloud/app-certificate-requests/master/dienstplan/dienstplan.crt -o build/app.crt
+          openssl x509 -in build/app.crt -noout -pubkey > build/pub.pem
+          openssl base64 -d -A -in "build/dienstplan-$V.tar.gz.sig" -out build/sig.bin
+          openssl dgst -sha512 -verify build/pub.pem -signature build/sig.bin "build/dienstplan-$V.tar.gz"
+
+      - name: GitHub-Release
+        run: |
+          awk -v v="## $V" 'index($0,v)==1{f=1} f&&/^## /&&index($0,v)!=1{exit} f' CHANGELOG.md > build/notes.md
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Dienstplan $V" --notes-file build/notes.md --verify-tag
+          gh release upload "$TAG" "build/dienstplan-$V.tar.gz" "build/dienstplan-$V.zip" --clobber
+
+      - name: Im App Store anmelden
+        env:
+          APPSTORE_TOKEN: ${{ secrets.APPSTORE_TOKEN }}
+        run: |
+          [ -n "$APPSTORE_TOKEN" ] || { echo "Secret APPSTORE_TOKEN fehlt"; exit 1; }
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/dienstplan-$V.tar.gz"
+          SIG=$(cat "build/dienstplan-$V.tar.gz.sig")
+          jq -n --arg d "$URL" --arg s "$SIG" '{download:$d, signature:$s, nightly:false}' > build/store.json
+          CODE=$(curl -sS -o build/store-answer.txt -w '%{http_code}' -X POST https://apps.nextcloud.com/api/v1/apps/releases \
+            -H "Authorization: Token $APPSTORE_TOKEN" -H 'Content-Type: application/json' --data @build/store.json)
+          cat build/store-answer.txt; echo
+          echo "App Store: HTTP $CODE"
+          [ "$CODE" = 200 ] || [ "$CODE" = 201 ]
