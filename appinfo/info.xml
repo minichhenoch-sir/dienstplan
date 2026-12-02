@@ -17,7 +17,7 @@
 
 **Note:** the user interface is currently available in German only.]]></description>
     <description lang="de"><![CDATA[Dienstplan für beliebige Dienste und Teams (z. B. Technik, Musik, Schlüsseldienst): Dienste mit eigenen Plätzen, Leuten, Verantwortlichen und Regeln anlegen, regelmäßige und einzelne Termine planen, einen fairen Plan vorschlagen lassen, tauschen und abgeben, Kalender und Erinnerungen – auch als installierbare App mit Offline-Ansicht.]]></description>
-    <version>0.9.48</version>
+    <version>1.0.0</version>
     <licence>AGPL-3.0-or-later</licence>
     <author>H. Minich</author>
     <namespace>Dienstplan</namespace>

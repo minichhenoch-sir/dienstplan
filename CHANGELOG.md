@@ -1,6 +1,7 @@
 # Änderungen
 
-## 0.9.48 – in Arbeit
+## 1.0.0 – 2026-12-02
+- **Erste Veröffentlichung im Nextcloud App Store** (apps.nextcloud.com, App-ID `dienstplan`). Funktionsumfang wie 0.9.47.
 - **Vorbereitung App Store:** info.xml mit englischem Namen, Kurztext und Beschreibung (Deutsch bleibt als Übersetzung), Lizenz als `AGPL-3.0-or-later` (Pflicht für Nextcloud über 30), Lizenztext `LICENSE`, `.gitignore`; Links zu Website, Fehlermeldungen und Repository (GitHub); sechs Screenshots (`screenshots/`), die ein GitHub-Ablauf bei jeder Änderung an der App neu aufnimmt (Test-Nextcloud mit erfundenen Daten, `tools/screenshots/`). Funktion der App unverändert.
 
 ## 0.9.47 – 2026-11-30
