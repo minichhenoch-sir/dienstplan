@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace OCA\Dienstplan\Controller;
 
 use OCA\Dienstplan\AppInfo\Application;
+use OCA\Dienstplan\Service\AccessService;
 use OCA\Dienstplan\Service\HolidayService;
 use OCA\Dienstplan\Service\IconService;
 use OCA\Dienstplan\Service\PlanService;
@@ -15,6 +16,8 @@ use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 use OCP\AppFramework\Http\Attribute\PublicPage;
 use OCP\AppFramework\Http\ContentSecurityPolicy;
 use OCP\AppFramework\Http\DataDisplayResponse;
+use OCP\AppFramework\Http\RedirectResponse;
+use OCP\AppFramework\Http\Response;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\App\IAppManager;
@@ -39,6 +42,7 @@ class PageController extends Controller {
         private Defaults $defaults,
         private IconService $icons,
         private HolidayService $holidays,
+        private AccessService $access,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -65,14 +69,19 @@ class PageController extends Controller {
         return [
             'standalone' => $standalone,
             'version' => $v,
-            'uid' => $this->session->getUser()?->getUID() ?? '',
-            'displayName' => $this->session->getUser()?->getDisplayName() ?? '',
+            'uid' => $this->access->uid(),
+            'displayName' => $this->access->uid() !== '' ? $this->settings->displayName($this->access->uid()) : '',
+            // Dienstplan-Zugang (ohne Nextcloud-Konto): eigene Anmelde- und Abmeldeseite
+            'external' => $this->access->isExtSession(),
+            'logoutUrl' => $this->url->linkToRoute(Application::APP_ID . '.access.logout'),
             'base' => rtrim($this->url->linkToRoute(Application::APP_ID . '.page.index'), '/'),
             'appUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
             'embeddedUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),
             'swUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.sw'),
             'manifestUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.manifest'),
-            'loginUrl' => $this->url->linkToRoute('core.login.showLoginForm', ['redirect_url' => $this->url->linkToRoute(Application::APP_ID . '.page.app')]),
+            'loginUrl' => $this->access->isExtSession() || ($standalone && $this->access->uid() === '')
+                ? $this->url->linkToRoute(Application::APP_ID . '.access.login')
+                : $this->url->linkToRoute('core.login.showLoginForm', ['redirect_url' => $this->url->linkToRoute(Application::APP_ID . '.page.app')]),
             'css' => $asset('css/app.css'),
             'js' => $asset('js/app.js'),
             'icon' => $this->iconUrl('apple', 180),
@@ -104,10 +113,17 @@ class PageController extends Controller {
         return $r;
     }
 
-    /** Eigenständige Seite für die installierte App (eigenes Manifest, ohne Nextcloud-Gerüst). */
+    /**
+     * Eigenständige Seite für die installierte App (eigenes Manifest, ohne Nextcloud-Gerüst).
+     * Auch für den Dienstplan-Zugang (Personen ohne Konto); ohne Anmeldung → Anmeldeseite des Dienstplans.
+     */
     #[NoAdminRequired]
+    #[PublicPage]
     #[NoCSRFRequired]
-    public function app(): TemplateResponse {
+    public function app(): Response {
+        if ($this->access->uid() === '') {
+            return new RedirectResponse($this->url->linkToRoute(Application::APP_ID . '.access.login'));
+        }
         $nonce = '';
         try {
             // NC 30–35: Klasse vorhanden; der Kurzaufruf über \OC::$server fehlt ab NC 35
@@ -211,9 +227,13 @@ class PageController extends Controller {
      * Drei Ansichten: Tabelle (Spalte je Dienst/Platz), Monatskalender, je Person.
      */
     #[NoAdminRequired]
+    #[PublicPage]
     #[NoCSRFRequired]
-    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = ''): TemplateResponse {
-        $uid = $this->session->getUser()?->getUID() ?? '';
+    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = ''): Response {
+        $uid = $this->access->uid();
+        if ($uid === '') {
+            return new RedirectResponse($this->url->linkToRoute(Application::APP_ID . '.access.login'));
+        }
         $tz = $this->settings->timezone();
         $layout = in_array($layout, ['table', 'weeks', 'calendar', 'people'], true) ? $layout : 'table';
         $paper = in_array($paper, ['A3', 'A4', 'A5'], true) ? $paper : 'A4';

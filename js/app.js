@@ -565,6 +565,54 @@
 		return h('div', { class: 'dp-usersearch' }, input, results)
 	}
 
+	/** Vorschlag für den Benutzernamen: „vorname.nachname“ ohne Umlaute */
+	const loginFor = (name) => name.trim().toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+		.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '.').replace(/[^a-z0-9._@-]/g, '').replace(/^[._@-]+/, '').slice(0, 64)
+
+	/** Dienstplan-Zugang einer Person ohne Konto (im Bearbeiten-Dialog) */
+	function accessPart(p) {
+		const login = h('input', { type: 'text', value: p.login || loginFor(p.name), maxlength: 64, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' })
+		const status = h('p', { class: 'dp-hint' })
+		const linkOut = h('div', {})
+		let cur = Object.assign({}, p)
+		const fmtD = (ts) => new Date(ts * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+		const drawStatus = () => {
+			status.textContent = !cur.login ? 'Noch kein Zugang.'
+				: cur.loginOff ? 'Zugang gesperrt.'
+					: cur.hasPassword ? 'Zugang aktiv' + (cur.lastLogin ? ` · zuletzt angemeldet ${fmtD(cur.lastLogin)}` : ' · noch nie angemeldet') + (cur.invited ? ' · neuer Einladungslink offen' : '') + '.'
+						: cur.invited ? 'Eingeladen – Passwort noch nicht festgelegt.' : 'Benutzername vergeben, noch nicht eingeladen.'
+			offBtn.hidden = !cur.login || cur.loginOff
+			onBtn.hidden = !cur.loginOff
+		}
+		const run = async (action, ok) => {
+			const r = await act(() => api('POST', '/persons/access', { uid: p.uid, action, login: login.value }), ok)
+			if (!r) return
+			cur = Object.assign(cur, r.person || {})
+			login.value = cur.login || login.value
+			drawStatus()
+			if (r.link) {
+				const inp = h('input', { type: 'text', value: r.link, readonly: true })
+				const how = action === 'invite' ? (r.mail || r.sms ? `Einladung gesendet${r.mail ? ' per E-Mail' : ''}${r.mail && r.sms ? ' und' : ''}${r.sms ? ' per SMS' : ''}. ` : 'Keine E-Mail-Adresse bzw. Handynummer – bitte den Link selbst weitergeben. ') : ''
+				linkOut.dpFill(h('p', { class: 'dp-hint' }, how + `Benutzername „${r.login}“. Der Link gilt 14 Tage und nur einmal:`), inp,
+					h('div', { class: 'dp-row-start' }, btn('Link kopieren', async () => { try { await navigator.clipboard.writeText(r.link); toast('Link kopiert') } catch (e) { inp.select() } }, 'is-small')))
+			}
+		}
+		const offBtn = btn('Zugang sperren', () => run('off', 'Zugang gesperrt'), 'is-small is-ghost')
+		const onBtn = btn('Entsperren', () => run('on', 'Zugang entsperrt'), 'is-small is-ghost')
+		drawStatus()
+		const canSend = p.email || (p.phone && S().smsEnabled)
+		return h('div', { class: 'dp-access-part' },
+			h('div', { class: 'dp-sub' }, 'Dienstplan-Zugang'),
+			h('div', { class: 'dp-form' }, field('Benutzername', login, 'is-wide')), status,
+			h('p', { class: 'dp-hint' }, 'Die Person legt ihr Passwort über den Einladungslink selbst fest und meldet sich dann hier an: ', h('a', { href: P.base + '/zugang', target: '_blank', class: 'dp-break' }, location.origin + P.base + '/zugang'),
+				'. Sie kommt nur in den Dienstplan, nicht in die Nextcloud. Passwort vergessen → neuen Link schicken.'),
+			h('div', { class: 'dp-row-start' },
+				canSend ? btn(cur.hasPassword ? 'Neuen Link senden' : 'Einladung senden', () => run('invite'), 'is-small is-primary') : null,
+				btn(canSend ? 'Nur Link anzeigen' : 'Einladungslink erzeugen', () => run('link'), 'is-small'),
+				offBtn, onBtn),
+			linkOut)
+	}
+
 	/** Person ohne Nextcloud-Konto anlegen (p = null; mit serviceId gleich Mitglied) bzw. Name/E-Mail ändern */
 	function personSheet(p, serviceId) {
 		const name = h('input', { type: 'text', value: p ? p.name : '', placeholder: 'Vor- und Nachname', maxlength: 100 })
@@ -572,11 +620,12 @@
 		const phone = h('input', { type: 'tel', value: p ? (p.phone || '') : '', placeholder: '0171 1234567', maxlength: 32 })
 		const withSms = S().smsEnabled || (p && p.phone)
 		openSheet(p ? 'Person ohne Konto bearbeiten' : 'Person ohne Konto hinzufügen',
-			h('p', { class: 'dp-hint' }, 'Für Personen ohne Nextcloud-Konto. Sie werden ganz normal eingeteilt, können die App aber nicht öffnen: '
-				+ 'Abmelden, Abgeben und Tauschen tragen Verantwortliche für sie ein. Mit E-Mail-Adresse bekommen sie Änderungen und Erinnerungen per Mail.'),
+			h('p', { class: 'dp-hint' }, 'Für Personen ohne Nextcloud-Konto. Sie werden ganz normal eingeteilt. Mit einem Dienstplan-Zugang (Benutzername und Passwort, unten) '
+				+ 'schauen sie selbst in den Dienstplan, tauschen und stellen ihre Erinnerungen ein – sonst tragen Verantwortliche das für sie ein. Mit E-Mail-Adresse bekommen sie Änderungen und Erinnerungen per Mail.'),
 			h('div', { class: 'dp-form' }, field('Name', name, 'is-wide'), field('E-Mail (freiwillig)', mail, 'is-wide'),
 				withSms ? field('Handy für SMS-Erinnerung (freiwillig)', phone, 'is-wide') : null),
 			withSms ? h('p', { class: 'dp-hint' }, 'Mit Handynummer kommt 1 Tag vor jedem Dienst eine SMS (nachts erst um 8 Uhr). Nur mit Einverständnis der Person eintragen.') : null,
+			p ? accessPart(p) : h('p', { class: 'dp-hint' }, 'Den Dienstplan-Zugang richtest du nach dem Hinzufügen über „Bearbeiten“ ein.'),
 			h('div', { class: 'dp-row-end' }, btn('Abbrechen', () => closeSheet()), btn(p ? 'Speichern' : 'Hinzufügen', async () => {
 				if (!name.value.trim()) { toast('Bitte einen Namen angeben.', true); name.focus(); return }
 				const r = await act(() => api('POST', '/persons', { uid: p ? p.uid : '', name: name.value, email: mail.value, phone: phone.value, serviceId: p ? 0 : serviceId }),
@@ -1341,7 +1390,7 @@
 			const rest = [...new Set(mine.slice(1).map((x) => x.ev))]
 			out.push(...(rest.length ? rest.map((e) => eventCard(e, { all: true })) : [h('p', { class: 'dp-hint' }, mine.length ? 'Weitere sind noch nicht eingeplant.' : '')]))
 		}
-		out.push(absenceCard(), holidayCard(), calendarPrefsCard(), notifyCard())
+		out.push(absenceCard(), holidayCard(), isExt() ? null : calendarPrefsCard(), notifyCard(), isExt() ? accessCard() : null)
 		return out
 	}
 
@@ -1461,6 +1510,84 @@
 			h('div', { class: 'dp-row-end' }, btn('Speichern', () => act(() => api('POST', '/mycalendar', { read: read.checked, write: write.checked, ids: boxes.filter((b) => b.el.checked).map((b) => b.c.id) }), 'Gespeichert'), 'is-small')))
 	}
 
+	const isExt = () => !!(S() && S().external)
+
+	/** Dienstplan-Zugang (ohne Nextcloud-Konto): Passwort ändern, abmelden */
+	function accessCard() {
+		const old = h('input', { type: 'password', autocomplete: 'current-password' })
+		const nw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 8 })
+		const nw2 = h('input', { type: 'password', autocomplete: 'new-password', minlength: 8 })
+		const logout = h('form', { method: 'post', action: P.logoutUrl, class: 'dp-inline-form' },
+			h('input', { type: 'hidden', name: 'requesttoken', value: token() }),
+			h('button', { type: 'submit', class: 'dp-btn is-small', onclick: () => { try { localStorage.removeItem(STORE_KEY) } catch (e) { /* egal */ } } }, 'Abmelden'))
+		return h('section', { class: 'dp-card' }, h('h3', {}, 'Mein Zugang'),
+			h('p', { class: 'dp-hint' }, `Angemeldet als ${S().meName}. Anmeldeseite: `, h('a', { href: P.loginUrl, class: 'dp-break' }, location.origin + P.loginUrl)),
+			h('div', { class: 'dp-sub' }, 'Passwort ändern'),
+			h('div', { class: 'dp-form' }, field('Bisheriges Passwort', old, 'is-wide'), field('Neues Passwort (mind. 8 Zeichen)', nw, 'is-wide'), field('Neues Passwort wiederholen', nw2, 'is-wide')),
+			h('p', { class: 'dp-hint' }, 'Nach dem Ändern sind alle anderen Geräte abgemeldet.'),
+			h('div', { class: 'dp-row-end' }, logout, btn('Passwort ändern', async () => {
+				if (nw.value !== nw2.value) { toast('Die beiden neuen Passwörter stimmen nicht überein.', true); return }
+				const r = await act(() => api('POST', '/account/password', { old: old.value, new: nw.value }), 'Passwort geändert')
+				if (r) { old.value = nw.value = nw2.value = '' }
+			}, 'is-small is-primary')))
+	}
+
+	// ------------------------------------------------------------ Push (dieses Gerät)
+	const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
+	const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+	async function pushSub() {
+		if (!pushSupported()) return null
+		const reg = await navigator.serviceWorker.getRegistration(P.swUrl)
+		return reg && reg.pushManager ? reg.pushManager.getSubscription() : null
+	}
+	const keyBytes = (b64) => { const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4)); return Uint8Array.from(s, (c) => c.charCodeAt(0)) }
+	const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+	async function pushOn() {
+		const perm = await Notification.requestPermission()
+		if (perm !== 'granted') throw new Error('Mitteilungen sind für diese Seite nicht erlaubt – in den Browser- bzw. Handy-Einstellungen freigeben.')
+		registerWorker()
+		const reg = await navigator.serviceWorker.ready
+		let sub = await reg.pushManager.getSubscription()
+		if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S().push.key) })
+		const j = sub.toJSON()
+		const dev = (navigator.userAgentData && navigator.userAgentData.platform) || (/Android/.test(navigator.userAgent) ? 'Android' : isIOS() ? 'iPhone/iPad' : navigator.platform || '')
+		await api('POST', '/push', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, device: dev })
+	}
+	async function pushOff() {
+		const sub = await pushSub()
+		if (sub) {
+			try { await api('POST', '/push/remove', { endpoint: sub.endpoint }) } catch (e) { /* trotzdem abmelden */ }
+			await sub.unsubscribe()
+		}
+	}
+	function pushPart() {
+		if (!S().push || !S().push.available) return []
+		const out = h('p', { class: 'dp-hint' })
+		const box = h('input', { type: 'checkbox' })
+		const row = h('label', { class: 'dp-switch' }, box, h('span', {}, 'Push-Nachrichten auf diesem Gerät'))
+		const testBtn = btn('Test-Push', async () => {
+			out.textContent = ''
+			try { const r = await api('POST', '/push/test', {}); out.textContent = `Test-Push an ${r.sent} Gerät(e) gesendet.` } catch (e) { out.textContent = e.message }
+		}, 'is-small is-ghost')
+		let hint = 'Alle Benachrichtigungen (Erinnerungen, Änderungen, Tauschanfragen) kommen dann auch als Mitteilung aufs Handy – kostenlos. Für jedes Gerät einzeln einschalten.'
+		if (!pushSupported()) {
+			box.disabled = true
+			hint = isIOS() ? 'Auf iPhone/iPad gehen Push-Nachrichten nur in der installierten App (Teilen → „Zum Home-Bildschirm“, ab iOS 16.4). Dort hier einschalten.'
+				: 'Dieser Browser unterstützt keine Push-Nachrichten.'
+		}
+		pushSub().then((sub) => { box.checked = !!sub && Notification.permission === 'granted'; testBtn.hidden = !box.checked }).catch(() => { /* egal */ })
+		box.addEventListener('change', async () => {
+			out.textContent = ''
+			box.disabled = true
+			try {
+				if (box.checked) { await pushOn(); out.textContent = 'Push ist auf diesem Gerät eingeschaltet.' } else { await pushOff(); out.textContent = 'Push ist auf diesem Gerät ausgeschaltet.' }
+			} catch (e) { box.checked = !box.checked; out.textContent = e.message || String(e) }
+			box.disabled = false
+			testBtn.hidden = !box.checked
+		})
+		return [h('div', { class: 'dp-sub' }, 'Push aufs Handy'), row, h('p', { class: 'dp-hint' }, hint), h('div', { class: 'dp-row-start' }, testBtn), out]
+	}
+
 	function notifyCard() {
 		const p = B.notify
 		const mail = h('input', { type: 'checkbox', checked: p.mail })
@@ -1486,12 +1613,17 @@
 				smsOut.textContent = ''
 				try { const r = await api('POST', '/sms/test', {}); smsOut.textContent = 'Test-SMS an ' + r.to + ' gesendet.' } catch (e) { smsOut.textContent = e.message }
 			}, 'is-small is-ghost')), smsOut] : []
-		const saveBody = () => Object.assign({ mail: mail.checked, reminders: list }, p.smsAvailable ? { sms: +smsSel.value, phone: phone.value } : {})
+		const email = h('input', { type: 'email', value: p.email || '', placeholder: 'name@beispiel.de', maxlength: 254 })
+		const ext = isExt()
+		const saveBody = () => Object.assign({ mail: mail.checked, reminders: list }, p.smsAvailable || ext ? { sms: +smsSel.value, phone: phone.value } : {}, ext ? { email: email.value } : {})
 		return h('section', { class: 'dp-card' },
 			h('h3', {}, 'Benachrichtigungen'),
-			h('p', { class: 'dp-hint' }, 'Nextcloud-Benachrichtigung bei neuem Plan, Änderungen, Tauschanfragen und „Ersatz gesucht“ – für alle deine Dienste.'),
-			h('label', { class: 'dp-switch' }, mail, h('span', {}, 'Zusätzlich per E-Mail' + (p.email ? ` (${p.email})` : ''))),
-			p.email ? null : h('p', { class: 'dp-warn-text' }, 'In deinem Nextcloud-Profil ist keine E-Mail-Adresse eingetragen.'),
+			h('p', { class: 'dp-hint' }, ext ? 'Bei neuem Plan, Änderungen, Tauschanfragen und „Ersatz gesucht“ – für alle deine Dienste.'
+				: 'Nextcloud-Benachrichtigung bei neuem Plan, Änderungen, Tauschanfragen und „Ersatz gesucht“ – für alle deine Dienste.'),
+			ext ? h('div', { class: 'dp-form' }, field('E-Mail-Adresse', email, 'is-wide')) : null,
+			h('label', { class: 'dp-switch' }, mail, h('span', {}, (ext ? 'Per E-Mail' : 'Zusätzlich per E-Mail') + (!ext && p.email ? ` (${p.email})` : ''))),
+			p.email || ext ? null : h('p', { class: 'dp-warn-text' }, 'In deinem Nextcloud-Profil ist keine E-Mail-Adresse eingetragen.'),
+			...pushPart(),
 			h('div', { class: 'dp-sub' }, 'Erinnerung vor dem Dienst'), chips, add,
 			...smsPart,
 			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
@@ -2125,7 +2257,8 @@
 					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'In der Reihenfolge nach oben', disabled: !online || idx === 0, onclick: () => moveTurn(idx, -1) }, '▲'),
 					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'In der Reihenfolge nach unten', disabled: !online || idx === s.members.length - 1, onclick: () => moveTurn(idx, 1) }, '▼')) : null,
 				h('div', { class: 'dp-grow' }, h('strong', {}, p.name), p.inGroup ? ((p.groups || []).length && (s.groups || []).length > 1 ? h('span', { class: 'dp-hint' }, ' · ' + p.groups.map(gName).join(', ')) : null)
-					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail') + (p.phone ? ' · SMS ' + p.phone : '')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
+					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail') + (p.phone ? ' · SMS ' + p.phone : '')
+						+ (p.login ? (p.loginOff ? ' · Zugang gesperrt' : p.hasPassword ? ' · Dienstplan-Zugang' : ' · eingeladen') : '')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
 					h('div', { class: 'dp-bar' }, ...x.pos.map((n, i) => h('span', { style: { width: (n / max * 100) + '%', background: slotColor(s.id, i + 1) } }))),
 					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (s.positions.length > 1 ? ' · ' + s.positions.map((pn, i) => `${pn} ${x.pos[i] || 0}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
 					posBoxes.length ? h('div', { class: 'dp-member-pos', title: 'Welche Plätze diese Person übernehmen kann' }, h('span', { class: 'dp-hint' }, 'Plätze:'),
@@ -2328,7 +2461,7 @@
 	/** SMS-Versand einrichten (nur Nextcloud-Admins) */
 	function smsAdminCard() {
 		const c = S().smsConfig
-		const prov = h('select', {}, ...[['', 'aus'], ['seven', 'seven.io (Anbieter, kostet je SMS)'], ['twilio', 'Twilio (Anbieter, kostet je SMS)'], ['android', 'eigenes Android-Handy (SMS Gateway for Android)']]
+		const prov = h('select', {}, ...[['', 'aus'], ['seven', 'seven.io (Anbieter, kostet je SMS)'], ['twilio', 'Twilio (Anbieter, kostet je SMS)'], ['android', 'eigenes Android-Handy (SMS Gateway for Android)'], ['http', 'eigener SMS-Dienst (Adresse und Inhalt selbst festlegen)']]
 			.map(([v, l]) => h('option', { value: v, selected: (c.provider || '') === v }, l)))
 		const inp = (k, ph, type = 'text') => h('input', { type, value: c[k] || '', placeholder: ph, autocomplete: 'off' })
 		const secret = (k) => h('input', { type: 'password', value: '', placeholder: c[k + '_set'] ? 'gespeichert – leer lassen zum Behalten' : '', autocomplete: 'new-password' })
@@ -2336,6 +2469,13 @@
 			seven_key: secret('seven_key'), seven_from: inp('seven_from', 'z. B. Gemeinde (max. 11 Zeichen)'),
 			twilio_sid: inp('twilio_sid', 'AC…'), twilio_token: secret('twilio_token'), twilio_from: inp('twilio_from', '+49… (Twilio-Nummer)'),
 			android_url: inp('android_url', 'http://192.168.1.50:8080 oder https://api.sms-gate.app/3rdparty/v1'), android_user: inp('android_user', 'Benutzername aus der App'), android_pass: secret('android_pass'),
+			http_url: inp('http_url', 'https://api.anbieter.de/sms'),
+			http_method: h('select', {}, ...['POST', 'GET', 'PUT'].map((m) => h('option', { value: m, selected: (c.http_method || 'POST') === m }, m))),
+			http_format: h('select', {}, ...[['json', 'JSON'], ['form', 'Formular (key=value&…)'], ['text', 'reiner Text']].map(([v, l]) => h('option', { value: v, selected: (c.http_format || 'json') === v }, l))),
+			http_headers: h('textarea', { rows: 3, placeholder: 'Authorization: Bearer {schluessel}', spellcheck: 'false' }, c.http_headers || ''),
+			http_body: h('textarea', { rows: 4, placeholder: '{"to": "{nummer}", "text": "{text}"}', spellcheck: 'false' }, c.http_body || ''),
+			http_user: inp('http_user', 'nur bei Anmeldung mit Benutzer + Passwort (Basic)'), http_secret: secret('http_secret'),
+			http_ok: inp('http_ok', 'z. B. "success" – leer = jede Antwort 200–299 gilt als gesendet'),
 		}
 		const parts = {
 			seven: h('div', {}, h('div', { class: 'dp-form' }, field('API-Schlüssel', f.seven_key, 'is-wide'), field('Absendername (freiwillig)', f.seven_from, 'is-wide')),
@@ -2346,13 +2486,19 @@
 				h('p', { class: 'dp-hint' }, 'App „SMS Gateway for Android“ (sms-gate.app) auf einem Handy mit SIM-Karte installieren. „Lokaler Server“: Adresse und Zugang stehen in der App – '
 					+ 'das Handy muss im selben Netz wie die Nextcloud sein und immer an bleiben. „Cloud-Server“: Adresse https://api.sms-gate.app/3rdparty/v1. Die SMS laufen über den Handyvertrag.')),
 		}
+		parts.http = h('div', {}, h('div', { class: 'dp-form' }, field('Adresse', f.http_url, 'is-wide'), field('Methode', f.http_method), field('Format des Inhalts', f.http_format),
+			field('Kopfzeilen (eine je Zeile, „Name: Wert“)', f.http_headers, 'is-wide'), field('Inhalt', f.http_body, 'is-wide'),
+			field('Benutzer (freiwillig)', f.http_user, 'is-wide'), field('Schlüssel / Passwort', f.http_secret, 'is-wide'), field('Erfolg, wenn die Antwort enthält (freiwillig)', f.http_ok, 'is-wide')),
+			h('p', { class: 'dp-hint' }, 'Für jeden Anbieter mit Web-Schnittstelle (z. B. sipgate, Vonage, BulkSMS, ClickSend) oder eigene Technik im Netz. Platzhalter in Adresse, Kopfzeilen und Inhalt: '
+				+ '{nummer} (+491711234567), {nummer_ohne_plus} (491711234567), {text}, {schluessel} (das gespeicherte Geheimnis). Die Werte werden passend zum Format eingesetzt. '
+				+ 'Mit „Benutzer“ wird Benutzer + Schlüssel als Basic-Anmeldung mitgeschickt. Beispiel JSON: {"to": "{nummer}", "message": "{text}"} mit Kopfzeile „Authorization: Bearer {schluessel}“.'))
 		const draw = () => { Object.entries(parts).forEach(([k, el]) => { el.hidden = prov.value !== k }) }
 		prov.addEventListener('change', draw); draw()
 		const out = h('p', { class: 'dp-hint' })
 		return h('section', { class: 'dp-card' }, h('h3', {}, 'SMS-Erinnerungen'),
 			h('p', { class: 'dp-hint' }, 'Wenn eingerichtet, kann jede Person unter „Meine“ eine SMS-Erinnerung mit eigener Handynummer einschalten; für Personen ohne Konto tragen Verantwortliche die Nummer ein. '
 				+ 'Es gehen nur Erinnerungen per SMS raus. Die Nummern gehen an den gewählten Anbieter – vorher das Einverständnis klären.'),
-			h('div', { class: 'dp-form' }, field('Versand über', prov, 'is-wide')), parts.seven, parts.twilio, parts.android,
+			h('div', { class: 'dp-form' }, field('Versand über', prov, 'is-wide')), parts.seven, parts.twilio, parts.android, parts.http,
 			h('div', { class: 'dp-row-end' },
 				btn('Test-SMS an mich', async () => {
 					out.textContent = ''
@@ -2430,7 +2576,7 @@
 		}
 		const testOut = h('p', { class: 'dp-hint' })
 		out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Benachrichtigungen prüfen'),
-			h('p', { class: 'dp-hint' }, 'Schickt dir eine Nextcloud-Benachrichtigung und eine E-Mail.'),
+			h('p', { class: 'dp-hint' }, isExt() ? 'Schickt dir eine E-Mail (und Push, wenn eingeschaltet).' : 'Schickt dir eine Nextcloud-Benachrichtigung und eine E-Mail (und Push, wenn eingeschaltet).'),
 			btn('Testnachricht an mich', async () => {
 				try { const r = await api('POST', '/notify/test', {}); testOut.textContent = 'Benachrichtigung gesendet. ' + (r.mail ? `E-Mail an ${r.email} gesendet.` : (r.email ? 'E-Mail fehlgeschlagen (Mailserver prüfen).' : 'Keine E-Mail-Adresse im Profil.')) } catch (e) { toast(e.message, true) }
 			}, 'is-small'), testOut))
@@ -2701,7 +2847,7 @@
 			await refresh(true)
 		} catch (e) {
 			viewEl.dpFill(h('div', { class: 'dp-empty' },
-				h('p', {}, authProblem ? 'Bitte melde dich bei Nextcloud an.' : 'Keine Verbindung und noch keine gespeicherten Daten.'),
+				h('p', {}, authProblem ? (P.external || (P.loginUrl || '').includes('/zugang') ? 'Bitte melde dich beim Dienstplan an.' : 'Bitte melde dich bei Nextcloud an.') : 'Keine Verbindung und noch keine gespeicherten Daten.'),
 				authProblem ? h('a', { class: 'dp-btn is-primary', href: P.loginUrl }, 'Anmelden') : h('button', { class: 'dp-btn', onclick: () => start() }, 'Erneut versuchen')))
 			renderTop()
 		}

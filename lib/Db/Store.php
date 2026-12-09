@@ -339,7 +339,9 @@ class Store {
     public function persons(): array {
         $out = [];
         foreach ($this->all('dp_persons', [], 'name') as $r) {
-            $out[(int)$r['id']] = ['id' => (int)$r['id'], 'name' => (string)$r['name'], 'email' => $r['email'] ?: null, 'phone' => ($r['phone'] ?? null) ?: null];
+            $out[(int)$r['id']] = ['id' => (int)$r['id'], 'name' => (string)$r['name'], 'email' => $r['email'] ?: null, 'phone' => ($r['phone'] ?? null) ?: null,
+                'login' => ($r['login'] ?? null) ?: null, 'hasPassword' => !empty($r['pw_hash']), 'loginOff' => !empty($r['login_off']),
+                'invited' => (int)($r['invite_until'] ?? 0) > time() && !empty($r['invite_hash']), 'lastLogin' => (int)($r['last_login'] ?? 0)];
         }
         return $out;
     }
@@ -351,6 +353,67 @@ class Store {
             return $id;
         }
         return $this->insert('dp_persons', $d);
+    }
+
+    // ---- Dienstplan-Zugang (Personen ohne Konto) ----
+    /** Vollständige Zeile einer Person (mit Passwort-Hash) oder null */
+    public function personRow(int $id): ?array {
+        return $this->all('dp_persons', ['id' => $id])[0] ?? null;
+    }
+
+    public function personByLogin(string $login): ?array {
+        return $this->all('dp_persons', ['login' => $login])[0] ?? null;
+    }
+
+    public function personByInvite(string $hash): ?array {
+        return $hash === '' ? null : ($this->all('dp_persons', ['invite_hash' => $hash])[0] ?? null);
+    }
+
+    public function updatePerson(int $id, array $data): void {
+        $this->update('dp_persons', $id, $data);
+    }
+
+    public function addLogin(int $personId, string $selector, string $validatorHash, int $expires): void {
+        $this->insert('dp_logins', ['person_id' => $personId, 'selector' => $selector, 'validator' => $validatorHash, 'expires' => $expires]);
+    }
+
+    public function login(string $selector): ?array {
+        return $this->all('dp_logins', ['selector' => $selector])[0] ?? null;
+    }
+
+    public function deleteLogin(string $selector): void {
+        $this->deleteWhere('dp_logins', ['selector' => $selector]);
+    }
+
+    /** Alle „Angemeldet bleiben“-Geräte einer Person abmelden */
+    public function deleteLogins(int $personId): void {
+        $this->deleteWhere('dp_logins', ['person_id' => $personId]);
+    }
+
+    public function deleteExpiredLogins(int $now): void {
+        $qb = $this->db->getQueryBuilder();
+        $qb->delete('dp_logins')->where($qb->expr()->lt('expires', $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT)))->executeStatement();
+    }
+
+    // ---- Push-Abos ----
+    /** @return array<int,array{id:int,uid:string,endpoint:string,p256dh:string,auth:string,device:?string,created:int}> */
+    public function pushSubs(string $uid): array {
+        return array_map(fn ($r) => ['id' => (int)$r['id'], 'uid' => $r['uid'], 'endpoint' => $r['endpoint'], 'p256dh' => $r['p256dh'], 'auth' => $r['auth'],
+            'device' => $r['device'], 'created' => (int)$r['created']], $this->all('dp_push', ['uid' => $uid]));
+    }
+
+    public function savePushSub(string $uid, string $endpoint, string $p256dh, string $auth, ?string $device): void {
+        $h = hash('sha256', $endpoint);
+        $this->deleteWhere('dp_push', ['ep_hash' => $h]); // Gerät wechselt den Besitzer oder meldet sich neu an
+        $this->insert('dp_push', ['uid' => $uid, 'endpoint' => $endpoint, 'ep_hash' => $h, 'p256dh' => $p256dh, 'auth' => $auth, 'device' => $device, 'created' => time()]);
+    }
+
+    public function deletePushSub(string $endpoint, ?string $uid = null): void {
+        $this->deleteWhere('dp_push', ['ep_hash' => hash('sha256', $endpoint)] + ($uid !== null ? ['uid' => $uid] : []));
+    }
+
+    public function deletePushSubsOf(string $uid): void {
+        $this->deleteWhere('dp_push', ['uid' => $uid]);
     }
 
     // ---- Paare ----

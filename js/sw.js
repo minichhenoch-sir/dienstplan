@@ -77,3 +77,30 @@ self.addEventListener('fetch', (e) => {
 		})())
 	}
 })
+
+// Push-Nachrichten (Erinnerungen, Änderungen, Tauschanfragen) als Mitteilung anzeigen
+self.addEventListener('push', (e) => {
+	let d = {}
+	try { d = e.data ? e.data.json() : {} } catch (err) { d = { body: e.data ? e.data.text() : '' } }
+	e.waitUntil(self.registration.showNotification(d.title || 'Dienstplan', {
+		body: d.body || '',
+		tag: d.tag || 'dienstplan',
+		renotify: true,
+		icon: params.get('icon') || undefined,
+		badge: params.get('icon') || undefined,
+		data: { url: d.url || APP || self.registration.scope },
+	}))
+})
+
+// Antippen öffnet die App (vorhandenes Fenster bevorzugt)
+self.addEventListener('notificationclick', (e) => {
+	e.notification.close()
+	const target = (e.notification.data && e.notification.data.url) || APP || self.registration.scope
+	e.waitUntil((async () => {
+		const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+		for (const w of wins) {
+			if (new URL(w.url).pathname.startsWith(new URL(self.registration.scope).pathname) && 'focus' in w) return w.focus()
+		}
+		return self.clients.openWindow(target)
+	})())
+})

@@ -5,10 +5,12 @@ namespace OCA\Dienstplan\Controller;
 
 use OCA\Dienstplan\AppInfo\Application;
 use OCA\Dienstplan\Db\Store;
+use OCA\Dienstplan\Service\AccessService;
 use OCA\Dienstplan\Service\CalendarService;
 use OCA\Dienstplan\Service\HolidayService;
 use OCA\Dienstplan\Service\NotifyService;
 use OCA\Dienstplan\Service\PlanService;
+use OCA\Dienstplan\Service\PushService;
 use OCA\Dienstplan\Service\Settings;
 use OCA\Dienstplan\Service\SmsService;
 use OCA\Dienstplan\Service\SwapService;
@@ -17,9 +19,9 @@ use OCP\App\IAppManager;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\Attribute\PublicPage;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IRequest;
-use OCP\IUserSession;
 use Psr\Log\LoggerInterface;
 
 class ApiController extends Controller {
@@ -27,7 +29,6 @@ class ApiController extends Controller {
 
     public function __construct(
         IRequest $request,
-        IUserSession $session,
         private Store $store,
         private Settings $settings,
         private TeamService $teams,
@@ -39,9 +40,18 @@ class ApiController extends Controller {
         private IAppManager $appManager,
         private HolidayService $holidays,
         private SmsService $sms,
+        private AccessService $access,
+        private PushService $push,
+        private \OCP\IURLGenerator $url,
     ) {
         parent::__construct(Application::APP_ID, $request);
-        $this->uid = $session->getUser()?->getUID() ?? '';
+        // Nextcloud-Konto oder Dienstplan-Zugang (Person ohne Konto)
+        $this->uid = $access->uid();
+    }
+
+    /** Für Schnittstellen, die auch der Dienstplan-Zugang nutzt (#[PublicPage]): ohne Anmeldung 401. */
+    private function guest(): ?JSONResponse {
+        return $this->uid === '' ? new JSONResponse(['error' => 'Bitte anmelden.'], Http::STATUS_UNAUTHORIZED) : null;
     }
 
     // ------------------------------------------------------------ Hilfen
@@ -114,7 +124,11 @@ class ApiController extends Controller {
     // ------------------------------------------------------------ Zustand
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function state(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $this->teams->reset();
         $lead = $this->lead();
         $services = [];
@@ -155,6 +169,10 @@ class ApiController extends Controller {
             'sharedAll' => $this->settings->sharedAllOwner() === '' ? null : $this->settings->displayName($this->settings->sharedAllOwner()),
             'calImport' => $this->settings->calImport(),
             'smsEnabled' => $this->sms->enabled(),
+            // Dienstplan-Zugang (Person ohne Konto): keine Nextcloud-Funktionen (Kalender, Nextcloud-Benachrichtigungen)
+            'external' => Settings::isExternal($this->uid),
+            'accessUrl' => $this->url->linkToRouteAbsolute(Application::APP_ID . '.page.app'),
+            'push' => ['available' => PushService::available(), 'key' => PushService::available() ? $this->push->publicKey() : ''],
         ];
         if ($lead) {
             $data['groups'] = $this->settings->groupList();
@@ -170,7 +188,11 @@ class ApiController extends Controller {
      * Zeitraum: 1 Monat zurück, 6 Monate voraus.
      */
     #[NoAdminRequired]
+    #[PublicPage]
     public function bundle(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $tz = $this->settings->timezone();
         $from = (new \DateTimeImmutable('first day of this month', $tz))->setTime(0, 0)->modify('-1 month');
         $to = (new \DateTimeImmutable('today', $tz))->modify('+6 months +1 day');
@@ -565,7 +587,11 @@ class ApiController extends Controller {
     // ------------------------------------------------------------ Kalender der Person
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function myCalendar(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return new JSONResponse(['prefs' => $this->calendar->prefs($this->uid), 'calendars' => $this->calendar->calendarsOf($this->uid)]);
     }
 
@@ -635,7 +661,11 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function events(string $from = '', string $to = ''): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $tz = $this->settings->timezone();
         $f = self::date($from) ?? (new \DateTimeImmutable('today', $tz))->format('Y-m-d');
         $t = self::date($to) ?? (new \DateTimeImmutable($f, $tz))->modify('+3 months')->format('Y-m-d');
@@ -908,7 +938,11 @@ class ApiController extends Controller {
     // ------------------------------------------------------------ Abwesenheiten
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function absences(string $uid = ''): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $list = $this->anyManager() ? $this->store->absences($uid === '' ? null : $uid) : $this->store->absences($this->uid);
         foreach ($list as &$a) {
             $a['name'] = $this->settings->displayName($a['uid']);
@@ -917,7 +951,11 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function saveAbsence(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $b = $this->body();
         $uid = (string)($b['uid'] ?? '');
         if ($uid === '' || !$this->anyManager() || !$this->settings->personExists($uid)) {
@@ -949,7 +987,11 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function deleteAbsence(int $id): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $a = $this->store->absence($id);
         if (!$a) {
             return new JSONResponse(['error' => 'Nicht gefunden.'], Http::STATUS_NOT_FOUND);
@@ -1022,14 +1064,22 @@ class ApiController extends Controller {
     // ------------------------------------------------------------ Benachrichtigungen
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function myNotify(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return new JSONResponse($this->notify->prefs($this->uid));
     }
 
     #[NoAdminRequired]
-    public function saveMyNotify(bool $mail = true, array $reminders = [], ?int $sms = null, ?string $phone = null): JSONResponse {
-        $warn = $this->notify->savePrefs($this->uid, $mail, $reminders, $sms, $phone);
-        if ($warn !== null && str_starts_with($warn, 'Die Handynummer')) {
+    #[PublicPage]
+    public function saveMyNotify(bool $mail = true, array $reminders = [], ?int $sms = null, ?string $phone = null, ?string $email = null): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
+        $warn = $this->notify->savePrefs($this->uid, $mail, $reminders, $sms, $phone, $email);
+        if ($warn !== null && str_starts_with($warn, 'Die ')) {
             return $this->bad($warn);
         }
         return new JSONResponse($this->notify->prefs($this->uid) + ($warn !== null ? ['warning' => $warn] : []));
@@ -1037,10 +1087,133 @@ class ApiController extends Controller {
 
     /** Test-SMS an die eigene Handynummer. */
     #[NoAdminRequired]
+    #[PublicPage]
     public function testSms(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $err = $this->notify->testSms($this->uid);
         return $err === null ? new JSONResponse(['ok' => true, 'to' => $this->notify->smsNumber($this->uid)])
             : new JSONResponse(['error' => $err], Http::STATUS_BAD_GATEWAY);
+    }
+
+    // ------------------------------------------------------------ Push
+
+    /** Dieses Gerät für Push anmelden. */
+    #[NoAdminRequired]
+    #[PublicPage]
+    public function pushSubscribe(string $endpoint = '', string $p256dh = '', string $auth = '', string $device = ''): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
+        $err = $this->push->subscribe($this->uid, $endpoint, $p256dh, $auth, $device);
+        return $err === null ? new JSONResponse(['ok' => true, 'devices' => count($this->store->pushSubs($this->uid))]) : $this->bad($err);
+    }
+
+    #[NoAdminRequired]
+    #[PublicPage]
+    public function pushUnsubscribe(string $endpoint = ''): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
+        $this->store->deletePushSub($endpoint, $this->uid);
+        return new JSONResponse(['ok' => true, 'devices' => count($this->store->pushSubs($this->uid))]);
+    }
+
+    #[NoAdminRequired]
+    #[PublicPage]
+    public function pushTest(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
+        $n = $this->push->send($this->uid, 'Dienstplan', 'Testnachricht: Push-Nachrichten funktionieren.', 'test');
+        return $n > 0 ? new JSONResponse(['ok' => true, 'sent' => $n])
+            : new JSONResponse(['error' => 'Keine Push-Nachricht zugestellt – ist Push auf diesem Gerät eingeschaltet?'], Http::STATUS_BAD_GATEWAY);
+    }
+
+    // ------------------------------------------------------------ Dienstplan-Zugang
+
+    /** Eigenes Passwort ändern (Dienstplan-Zugang). */
+    #[NoAdminRequired]
+    #[PublicPage]
+    public function changePassword(string $old = '', string $new = ''): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
+        $err = $this->access->changeOwnPassword($old, $new);
+        return $err === null ? new JSONResponse(['ok' => true]) : $this->bad($err);
+    }
+
+    /** Darf die angemeldete Person den Zugang dieser Person ohne Konto verwalten? (Gesamtverantwortliche oder Verantwortliche eines ihrer Dienste) */
+    private function canPerson(string $uid): bool {
+        if (!$this->settings->person($uid)) {
+            return false;
+        }
+        if ($this->lead()) {
+            return true;
+        }
+        foreach ($this->teams->managedServices($this->uid) as $sid) {
+            foreach ($this->teams->members($sid) as $m) {
+                if ($m['uid'] === $uid) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Dienstplan-Zugang einer Person ohne Konto verwalten (Verantwortliche).
+     * action: save (Benutzername) · invite (Einladung per Mail/SMS) · link (nur Link erzeugen) · off · on
+     */
+    #[NoAdminRequired]
+    public function personAccess(string $uid = '', string $action = 'save', string $login = ''): JSONResponse {
+        if (!$this->canPerson($uid)) {
+            return $this->forbidden('Nur Verantwortliche dieser Person.');
+        }
+        $id = (int)substr($uid, strlen(Settings::EXT));
+        $row = $this->store->personRow($id);
+        if (in_array($action, ['save', 'invite', 'link'], true) && $login !== '') {
+            $login = AccessService::normalizeLogin($login);
+            if (!AccessService::validLogin($login)) {
+                return $this->bad('Benutzername: 2–64 Zeichen, Kleinbuchstaben, Ziffern und . _ - @ (am Anfang Buchstabe oder Ziffer).');
+            }
+            $other = $this->store->personByLogin($login);
+            if ($other && (int)$other['id'] !== $id) {
+                return $this->bad('Dieser Benutzername ist schon vergeben.');
+            }
+            if ($login !== (string)$row['login']) {
+                $this->store->updatePerson($id, ['login' => $login]);
+                $row['login'] = $login;
+            }
+        }
+        $out = ['ok' => true];
+        switch ($action) {
+            case 'invite':
+            case 'link':
+                if (empty($row['login'])) {
+                    return $this->bad('Bitte zuerst einen Benutzernamen festlegen.');
+                }
+                $this->access->setOff($id, false);
+                $token = $this->access->invite($id);
+                $link = $this->url->linkToRouteAbsolute(Application::APP_ID . '.access.invite', ['token' => $token]);
+                $out['link'] = $link;
+                $out['login'] = $row['login'];
+                if ($action === 'invite') {
+                    $out += $this->notify->sendInvite($uid, (string)$row['login'], $link);
+                }
+                break;
+            case 'off':
+                $this->access->setOff($id, true);
+                break;
+            case 'on':
+                $this->access->setOff($id, false);
+                break;
+        }
+        $this->settings->resetPersons();
+        $this->teams->reset();
+        $p = $this->settings->person($uid);
+        return new JSONResponse($out + ['person' => $p]);
     }
 
     /** SMS-Versand einrichten (nur Nextcloud-Admins: Zugangsdaten zu Anbieter bzw. Android-Handy). */
@@ -1054,7 +1227,11 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function testNotify(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $this->notify->send($this->uid, 'test', 'Testnachricht: Benachrichtigungen funktionieren.', 'Diese Nachricht wurde im Dienstplan ausgelöst.', 'test', (string)time(), false);
         $mail = $this->notify->mail($this->uid, 'Testnachricht: E-Mails funktionieren.', 'Diese Nachricht wurde im Dienstplan ausgelöst.');
         return new JSONResponse(['notification' => true, 'mail' => $mail, 'email' => $this->notify->prefs($this->uid)['email']]);
@@ -1065,13 +1242,21 @@ class ApiController extends Controller {
     // ------------------------------------------------------------ Feiertage und Ferien
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function holidays(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $y = (int)date('Y');
         return new JSONResponse(['prefs' => $this->holidays->prefs($this->uid), 'holidays' => $this->holidays->forUser($this->uid, $y - 1, $y + 2)]);
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function saveHolidays(string $state = 'default', bool $feiertage = true, bool $ferien = true): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         $this->holidays->savePrefs($this->uid, $state, $feiertage, $ferien);
         return $this->holidays();
     }
@@ -1089,12 +1274,20 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function swaps(): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return new JSONResponse($this->swaps->overview($this->uid));
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function swapOptions(int $eventId, int $serviceId, int $position): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return new JSONResponse(['options' => $this->swaps->options($this->uid, $eventId, $serviceId, $position)]);
     }
 
@@ -1108,24 +1301,40 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function requestSwap(int $eventId, int $serviceId, int $position, string $kind, string $to = '', int $otherEventId = 0, int $otherServiceId = 0, int $otherPosition = 0, string $note = ''): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return $this->swapCall(fn () => $this->swaps->request($this->uid, $eventId, $serviceId, $position,
             in_array($kind, ['ask', 'trade', 'open'], true) ? $kind : 'ask', $to ?: null, $otherEventId ?: null, $otherServiceId ?: null, $otherPosition ?: null,
             mb_substr(trim($note), 0, 200) ?: null));
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function answerSwap(int $id, bool $accept): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return $this->swapCall(fn () => $this->swaps->answer($this->uid, $id, $accept));
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function takeSwap(int $id): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return $this->swapCall(fn () => $this->swaps->take($this->uid, $id));
     }
 
     #[NoAdminRequired]
+    #[PublicPage]
     public function cancelSwap(int $id): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
         return $this->swapCall(fn () => $this->swaps->cancel($this->uid, $id));
     }
 }

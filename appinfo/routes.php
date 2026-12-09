@@ -8,6 +8,12 @@ return [
         ['name' => 'page#app', 'url' => '/app', 'verb' => 'GET'],
         ['name' => 'page#manifest', 'url' => '/manifest.webmanifest', 'verb' => 'GET'],
         ['name' => 'page#sw', 'url' => '/sw.js', 'verb' => 'GET'],
+        // Dienstplan-Zugang für Personen ohne Nextcloud-Konto
+        ['name' => 'access#login', 'url' => '/zugang', 'verb' => 'GET'],
+        ['name' => 'access#doLogin', 'url' => '/zugang', 'verb' => 'POST'],
+        ['name' => 'access#invite', 'url' => '/einladung/{token}', 'verb' => 'GET'],
+        ['name' => 'access#doInvite', 'url' => '/einladung/{token}', 'verb' => 'POST'],
+        ['name' => 'access#logout', 'url' => '/abmelden', 'verb' => 'POST'],
         ['name' => 'page#icon', 'url' => '/icon/{kind}/{size}.png', 'verb' => 'GET'],
 
         ['name' => 'api#bundle', 'url' => '/api/bundle', 'verb' => 'GET'],
@@ -26,6 +32,11 @@ return [
         ['name' => 'api#deletePair', 'url' => '/api/pairs/{id}', 'verb' => 'DELETE'],
         ['name' => 'api#users', 'url' => '/api/users', 'verb' => 'GET'],
         ['name' => 'api#savePerson', 'url' => '/api/persons', 'verb' => 'POST'],
+        ['name' => 'api#personAccess', 'url' => '/api/persons/access', 'verb' => 'POST'],
+        ['name' => 'api#changePassword', 'url' => '/api/account/password', 'verb' => 'POST'],
+        ['name' => 'api#pushSubscribe', 'url' => '/api/push', 'verb' => 'POST'],
+        ['name' => 'api#pushUnsubscribe', 'url' => '/api/push/remove', 'verb' => 'POST'],
+        ['name' => 'api#pushTest', 'url' => '/api/push/test', 'verb' => 'POST'],
 
         ['name' => 'api#saveSeries', 'url' => '/api/series', 'verb' => 'POST'],
         ['name' => 'api#deleteSeries', 'url' => '/api/series/{id}', 'verb' => 'DELETE'],

@@ -126,7 +126,7 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 	.dp-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 12px; margin: 8px 0; }
 	.dp-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--dp-muted); }
 	.dp-field.is-wide { grid-column: 1 / -1; }
-	input[type=text], input[type=email], input[type=tel], input[type=password], input[type=date], input[type=time], input[type=number], input[type=search], select {
+	input[type=text], input[type=email], input[type=tel], input[type=password], textarea, input[type=date], input[type=time], input[type=number], input[type=search], select {
 		font: inherit; font-size: 15px; font-weight: 400; color: var(--dp-text); background: var(--dp-bg);
 		border: 1px solid var(--dp-border); border-radius: 10px; padding: 8px 10px; min-height: 40px; width: 100%; min-width: 0;
 	}
@@ -928,3 +928,17 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 #dienstplan .dp-ov-place-s { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; font-size: 13.5px; min-width: 110px; }
 #dienstplan .dp-ov-place .dp-chipbtn { margin: 0; min-height: 0; padding: 4px 11px; }
 #dienstplan .dp-ov-place .dp-chipbtn.is-on { border-color: var(--dp-accent); background: color-mix(in srgb, var(--dp-accent) 14%, var(--dp-bg)); font-weight: 650; }
+
+/* Anmeldeseite und Einladung (Dienstplan-Zugang ohne Nextcloud-Konto) */
+#dienstplan .dp-access { max-width: 400px; margin: 0 auto; padding: max(48px, env(safe-area-inset-top)) 20px 40px; }
+#dienstplan .dp-access-head { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 22px; }
+#dienstplan .dp-access-head img { width: 72px; height: 72px; border-radius: 16px; }
+#dienstplan .dp-break { overflow-wrap: anywhere; word-break: break-all; }
+#dienstplan .dp-access-head h1 { margin: 0; font-size: 24px; font-weight: 700; }
+#dienstplan .dp-access-form { display: flex; flex-direction: column; gap: 12px; padding: 20px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-surface); }
+#dienstplan .dp-access-form .dp-btn { width: 100%; justify-content: center; min-height: 44px; font-size: 15.5px; }
+#dienstplan .dp-access-form input[readonly] { color: var(--dp-muted); }
+#dienstplan .dp-access > p { text-align: center; }
+#dienstplan .dp-access a:not(.dp-btn) { color: var(--dp-accent); }
+
+#dienstplan textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }

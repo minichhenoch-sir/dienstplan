@@ -14,10 +14,11 @@ use Psr\Log\LoggerInterface;
  * Zugangsdaten stehen als „sensibel“ in der App-Konfiguration und gehen nie an die Oberfläche zurück.
  */
 class SmsService {
-    public const PROVIDERS = ['', 'seven', 'twilio', 'android'];
+    public const PROVIDERS = ['', 'seven', 'twilio', 'android', 'http'];
     /** Felder je Weg; Geheimnisse werden nie ausgegeben */
-    private const FIELDS = ['seven_key', 'seven_from', 'twilio_sid', 'twilio_token', 'twilio_from', 'android_url', 'android_user', 'android_pass'];
-    private const SECRET = ['seven_key', 'twilio_token', 'android_pass'];
+    private const FIELDS = ['seven_key', 'seven_from', 'twilio_sid', 'twilio_token', 'twilio_from', 'android_url', 'android_user', 'android_pass',
+        'http_url', 'http_method', 'http_format', 'http_headers', 'http_body', 'http_user', 'http_secret', 'http_ok'];
+    private const SECRET = ['seven_key', 'twilio_token', 'android_pass', 'http_secret'];
 
     public function __construct(
         private IAppConfig $appConfig,
@@ -64,10 +65,15 @@ class SmsService {
             if ($secret && $v === '' && empty($b[$f . '_clear'])) {
                 continue;
             }
+            if ($f === 'http_method') {
+                $v = in_array($v, ['POST', 'GET', 'PUT'], true) ? $v : 'POST';
+            } elseif ($f === 'http_format') {
+                $v = in_array($v, ['json', 'form', 'text'], true) ? $v : 'json';
+            }
             if ($f === 'android_url') {
                 $v = rtrim($v, '/');
             }
-            $this->appConfig->setValueString(Settings::APP, 'sms_' . $f, mb_substr($v, 0, 500), false, $secret);
+            $this->appConfig->setValueString(Settings::APP, 'sms_' . $f, mb_substr($v, 0, $f === 'http_body' || $f === 'http_headers' ? 4000 : 500), false, $secret);
         }
     }
 
@@ -109,6 +115,7 @@ class SmsService {
                 'seven' => $this->seven($to, $text),
                 'twilio' => $this->twilio($to, $text),
                 'android' => $this->android($to, $text),
+                'http' => $this->custom($to, $text),
                 default => 'SMS-Versand ist nicht eingerichtet.',
             };
         } catch (\Throwable $e) {
@@ -152,6 +159,59 @@ class SmsService {
             'form_params' => ['To' => $to, 'From' => $from, 'Body' => $text],
             'timeout' => 20,
         ]);
+        return null; // Fehler (4xx/5xx) kommen als Ausnahme
+    }
+
+    /**
+     * Eigener SMS-Dienst: Adresse, Kopfzeilen und Inhalt mit Platzhaltern
+     * {nummer} (+49…), {nummer_ohne_plus} (49…), {text}, {schluessel} (gespeichertes Geheimnis).
+     * In der Adresse werden die Werte URL-kodiert, im Inhalt passend zum Format (JSON, Formular, Text).
+     */
+    private function custom(string $to, string $text): ?string {
+        $url = $this->get('http_url');
+        if (!preg_match('~^https?://~i', $url)) {
+            return 'Keine gültige Adresse für den eigenen SMS-Dienst hinterlegt.';
+        }
+        $vals = ['{nummer}' => $to, '{nummer_ohne_plus}' => ltrim($to, '+'), '{text}' => $text, '{schluessel}' => $this->get('http_secret')];
+        $format = $this->get('http_format') ?: 'json';
+        $fill = fn (string $tpl, callable $esc) => strtr($tpl, array_map($esc, $vals));
+        $method = $this->get('http_method') ?: 'POST';
+        $opts = ['timeout' => 20, 'headers' => [], 'nextcloud' => ['allow_local_address' => true]];
+        foreach (preg_split('/\r?\n/', $this->get('http_headers')) as $line) {
+            if (str_contains($line, ':')) {
+                [$k, $v] = array_map('trim', explode(':', $line, 2));
+                if ($k !== '') {
+                    $opts['headers'][$k] = $fill($v, fn ($x) => $x);
+                }
+            }
+        }
+        if (($u = $this->get('http_user')) !== '') {
+            $opts['auth'] = [$u, $this->get('http_secret')];
+        }
+        $body = $this->get('http_body');
+        if ($method !== 'GET' && $body !== '') {
+            $esc = match ($format) {
+                'json' => fn ($x) => substr(json_encode($x, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 1, -1),
+                'form' => fn ($x) => rawurlencode($x),
+                default => fn ($x) => $x,
+            };
+            $opts['body'] = $fill($body, $esc);
+            $ct = ['json' => 'application/json', 'form' => 'application/x-www-form-urlencoded', 'text' => 'text/plain; charset=utf-8'][$format];
+            if (!array_filter(array_keys($opts['headers']), fn ($k) => strcasecmp($k, 'Content-Type') === 0)) {
+                $opts['headers']['Content-Type'] = $ct;
+            }
+        }
+        $client = $this->http->newClient();
+        $u = $fill($url, fn ($x) => rawurlencode($x));
+        $r = match ($method) {
+            'GET' => $client->get($u, $opts),
+            'PUT' => $client->put($u, $opts),
+            default => $client->post($u, $opts),
+        };
+        $ok = $this->get('http_ok');
+        if ($ok !== '' && !str_contains((string)$r->getBody(), $ok)) {
+            return 'Der SMS-Dienst hat geantwortet, aber ohne „' . $ok . '“: ' . mb_substr((string)$r->getBody(), 0, 120);
+        }
         return null; // Fehler (4xx/5xx) kommen als Ausnahme
     }
 

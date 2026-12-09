@@ -34,6 +34,12 @@ class TeamService {
     /**
      * @return array<string,array{uid:string,name:string,experienced:bool,active:bool,manual:bool,inGroup:bool}>
      */
+    /** Angaben zu einer Person ohne Konto (Kontakt und Dienstplan-Zugang) */
+    private static function extInfo(?array $p): array {
+        return ['external' => true, 'email' => $p['email'] ?? null, 'phone' => $p['phone'] ?? null, 'login' => $p['login'] ?? null,
+            'hasPassword' => $p['hasPassword'] ?? false, 'loginOff' => $p['loginOff'] ?? false, 'invited' => $p['invited'] ?? false, 'lastLogin' => $p['lastLogin'] ?? 0];
+    }
+
     public function members(int $serviceId): array {
         if (isset($this->membersCache[$serviceId])) {
             return $this->membersCache[$serviceId];
@@ -67,7 +73,7 @@ class TeamService {
                 $ext = Settings::isExternal($uid);
                 $out[$uid] = ['uid' => $uid, 'name' => $this->settings->displayName($uid), 'experienced' => $f['experienced'], 'active' => $f['active'], 'manual' => true, 'inGroup' => false,
                     'positions' => $f['positions'] ?? [], 'groupPositions' => $all, 'groups' => []] + self::rhythmPart($f)
-                    + ($ext ? ['external' => true, 'email' => $this->settings->email($uid), 'phone' => $this->settings->personPhone($uid)] : []);
+                    + ($ext ? self::extInfo($this->settings->person($uid)) : []);
             }
         }
         // erlaubte Plätze = Gruppen-Plätze, ggf. je Person weiter eingeschränkt (leer = alle)

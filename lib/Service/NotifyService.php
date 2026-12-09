@@ -32,6 +32,7 @@ class NotifyService {
         private LoggerInterface $logger,
         private SmsService $sms,
         private IAccountManager $accounts,
+        private PushService $push,
     ) {
     }
 
@@ -42,14 +43,22 @@ class NotifyService {
      * profilePhone = Nummer aus dem Nextcloud-Profil (wird genommen, wenn keine eigene eingetragen ist).
      */
     public function prefs(string $uid): array {
-        if (Settings::isExternal($uid)) {
-            // Person ohne Konto: Mails (falls Adresse hinterlegt), Erinnerung 1 Tag vorher – per SMS, wenn eine Handynummer hinterlegt ist
-            $phone = $this->settings->personPhone($uid);
-            return ['mail' => true, 'reminders' => [24 * 60], 'email' => $this->settings->email($uid),
-                'sms' => $phone ? 24 * 60 : 0, 'phone' => $phone, 'profilePhone' => null, 'smsAvailable' => $this->sms->enabled()];
-        }
         $r = json_decode($this->config->getUserValue($uid, Settings::APP, 'reminders', 'null'), true);
+        if (Settings::isExternal($uid)) {
+            // Person ohne Konto: Vorgabe Mail (falls Adresse hinterlegt), Erinnerung 1 Tag vorher, SMS 1 Tag vorher wenn Handynummer da;
+            // mit Dienstplan-Zugang stellt sie das selbst ein (gespeichert wie bei Konten unter der Kennung „ext:<id>“)
+            $phone = $this->settings->personPhone($uid);
+            return [
+                'mail' => $this->config->getUserValue($uid, Settings::APP, 'notify_mail', '1') === '1',
+                'reminders' => is_array($r) ? array_values(array_map('intval', $r)) : [24 * 60],
+                'email' => $this->settings->email($uid),
+                'sms' => (int)$this->config->getUserValue($uid, Settings::APP, 'sms_minutes', $phone ? '1440' : '0'),
+                'phone' => $phone, 'profilePhone' => null, 'smsAvailable' => $this->sms->enabled(),
+                'external' => true, 'pushAvailable' => PushService::available(),
+            ];
+        }
         return [
+            'pushAvailable' => PushService::available(),
             'mail' => $this->config->getUserValue($uid, Settings::APP, 'notify_mail', '1') === '1',
             'reminders' => is_array($r) ? array_values(array_map('intval', $r)) : [24 * 60],
             'email' => $this->users->get($uid)?->getEMailAddress(),
@@ -81,7 +90,17 @@ class NotifyService {
      * @param int|null $sms Minuten vor Beginn für die SMS (0 = aus, null = unverändert)
      * @return string|null Fehlermeldung
      */
-    public function savePrefs(string $uid, bool $mail, array $reminders, ?int $sms = null, ?string $phone = null): ?string {
+    public function savePrefs(string $uid, bool $mail, array $reminders, ?int $sms = null, ?string $phone = null, ?string $email = null): ?string {
+        $ext = Settings::isExternal($uid);
+        $pid = $ext ? (int)substr($uid, strlen(Settings::EXT)) : 0;
+        if ($ext && $email !== null) {
+            $email = trim($email);
+            if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                return 'Die E-Mail-Adresse ist ungültig.';
+            }
+            $this->store->updatePerson($pid, ['email' => $email === '' ? null : mb_substr($email, 0, 254)]);
+            $this->settings->resetPersons();
+        }
         $r = array_values(array_unique(array_filter(array_map('intval', $reminders), fn ($m) => $m >= 5 && $m <= 14 * 24 * 60)));
         sort($r);
         $this->config->setUserValue($uid, Settings::APP, 'notify_mail', $mail ? '1' : '0');
@@ -91,7 +110,12 @@ class NotifyService {
             if ($phone !== '' && SmsService::normalize($phone) === null) {
                 return 'Die Handynummer ist ungültig (z. B. 0171 1234567 oder +49 171 1234567).';
             }
-            $this->config->setUserValue($uid, Settings::APP, 'sms_phone', $phone === '' ? '' : SmsService::normalize($phone));
+            if ($ext) {
+                $this->store->updatePerson($pid, ['phone' => $phone === '' ? null : SmsService::normalize($phone)]);
+                $this->settings->resetPersons();
+            } else {
+                $this->config->setUserValue($uid, Settings::APP, 'sms_phone', $phone === '' ? '' : SmsService::normalize($phone));
+            }
         }
         if ($sms !== null) {
             $sms = $sms <= 0 ? 0 : max(5, min(14 * 24 * 60, $sms));
@@ -122,6 +146,43 @@ class NotifyService {
         return self::WD[(int)$d->format('N')] . ' ' . $d->format('d.m.Y') . ', ' . $d->format('H:i') . ' Uhr';
     }
 
+    public function appLink(): string {
+        return $this->url->linkToRouteAbsolute(Application::APP_ID . '.page.app');
+    }
+
+    /**
+     * Einladung zum Dienstplan-Zugang per Mail und/oder SMS.
+     * @return array{mail:bool,sms:bool}
+     */
+    public function sendInvite(string $uid, string $login, string $link): array {
+        $res = ['mail' => false, 'sms' => false];
+        $to = $this->settings->email($uid);
+        if ($to) {
+            try {
+                $tpl = $this->mailer->createEMailTemplate(Application::APP_ID . '.invite', []);
+                $tpl->setSubject('Dienstplan: Einladung zu deinem Zugang');
+                $tpl->addHeader();
+                $tpl->addHeading('Dein Zugang zum Dienstplan');
+                $tpl->addBodyText('Hallo ' . $this->settings->displayName($uid) . ', du kannst jetzt selbst in den Dienstplan schauen, Dienste tauschen und deine Erinnerungen einstellen.');
+                $tpl->addBodyText('Dein Benutzername: ' . $login);
+                $tpl->addBodyText('Über den Knopf legst du dein Passwort fest (der Link gilt ' . AccessService::INVITE_DAYS . ' Tage).');
+                $tpl->addBodyButton('Passwort festlegen', $link);
+                $tpl->addFooter();
+                $msg = $this->mailer->createMessage();
+                $msg->setTo([$to => $this->settings->displayName($uid)]);
+                $msg->useTemplate($tpl);
+                $res['mail'] = !$this->mailer->send($msg); // Rückgabe: fehlgeschlagene Empfänger
+            } catch (\Throwable $e) {
+                $this->logger->warning('Einladung per Mail an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
+            }
+        }
+        $phone = $this->settings->personPhone($uid);
+        if ($phone && $this->sms->enabled()) {
+            $res['sms'] = $this->sms->send($phone, 'Dienstplan: Dein Zugang (Benutzername ' . $login . '). Passwort festlegen: ' . $link) === null;
+        }
+        return $res;
+    }
+
     private function link(): string {
         return $this->url->linkToRouteAbsolute(Application::APP_ID . '.page.index');
     }
@@ -130,9 +191,15 @@ class NotifyService {
      * @param string $object Kennung für spätere Aufräumarbeiten (z. B. "swap")
      */
     public function send(string $uid, string $subject, string $text, string $long = '', string $object = 'plan', string $objectId = '0', bool $mail = true): void {
+        // Push an alle Geräte, auf denen die Person es eingeschaltet hat
+        try {
+            $this->push->send($uid, 'Dienstplan', $text . ($long !== '' ? "\n" . mb_substr($long, 0, 300) : ''), $object . ':' . $objectId);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Push an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
+        }
         if (Settings::isExternal($uid)) {
-            // Person ohne Konto: keine Nextcloud-Benachrichtigung, nur Mail (wenn Adresse hinterlegt)
-            if ($mail) {
+            // Person ohne Konto: keine Nextcloud-Benachrichtigung, Mail (wenn Adresse hinterlegt und gewünscht)
+            if ($mail && $this->prefs($uid)['mail']) {
                 $this->mail($uid, $text, $long);
             }
             return;
@@ -173,14 +240,15 @@ class NotifyService {
                 $tpl->addBodyText($line);
             }
             if (!$ext) {
-                $tpl->addBodyButton('Dienstplan öffnen', $this->link()); // ohne Konto: kein Zugang zur App
+                $tpl->addBodyButton('Dienstplan öffnen', $this->link());
+            } elseif ($this->settings->person($uid)['login'] ?? null) {
+                $tpl->addBodyButton('Dienstplan öffnen', $this->appLink()); // Dienstplan-Zugang
             }
             $tpl->addFooter();
             $msg = $this->mailer->createMessage();
             $msg->setTo([$to => $this->settings->displayName($uid)]);
             $msg->useTemplate($tpl);
-            $this->mailer->send($msg);
-            return true;
+            return !$this->mailer->send($msg); // Rückgabe: fehlgeschlagene Empfänger
         } catch (\Throwable $e) {
             $this->logger->warning('E-Mail an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
             return false;
@@ -343,9 +411,6 @@ class NotifyService {
                         } else {
                             $count++;
                         }
-                    }
-                    if (Settings::isExternal($uid) && !$p['email']) {
-                        continue; // ohne Konto und ohne Mail-Adresse: nicht erreichbar
                     }
                     // nur die kürzeste fällige Erinnerung senden, ältere fällige nicht nachholen
                     $due = array_filter($p['reminders'], fn ($m) => $ev['start'] - $m * 60 <= $now);

@@ -53,6 +53,9 @@ class CalendarService {
 
     /** @return array<int,array{id:int,name:string,own:bool,color:?string,default:bool}> */
     public function calendarsOf(string $uid): array {
+        if (Settings::isExternal($uid) || $uid === '') {
+            return []; // Person ohne Konto (Dienstplan-Zugang) hat keinen Nextcloud-Kalender
+        }
         $out = [];
         foreach ($this->backend->getCalendarsForUser('principals/users/' . $uid) as $c) {
             if ($c['uri'] === 'contact_birthdays' || self::skipped((string)$c['uri']) || !empty($c['{http://nextcloud.com/ns}deleted-at'])) {
