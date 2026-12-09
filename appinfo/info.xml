@@ -12,12 +12,12 @@
 - Plan recurring and single events; one event can need several duties
 - Let the app suggest a fair plan (availability, absences, preferred partners, rhythm per person, priorities) – nobody is assigned twice at the same time
 - Members swap or hand over duties; responsible persons review and publish
-- Team calendars in Nextcloud Calendar, reminders and notifications
+- Team calendars in Nextcloud Calendar, reminders and notifications – optionally by SMS (seven.io, Twilio or your own Android phone)
 - Print views and an installable web app (PWA) with offline view
 
 **Note:** the user interface is currently available in German only.]]></description>
-    <description lang="de"><![CDATA[Dienstplan für beliebige Dienste und Teams (z. B. Technik, Musik, Schlüsseldienst): Dienste mit eigenen Plätzen, Leuten, Verantwortlichen und Regeln anlegen, regelmäßige und einzelne Termine planen, einen fairen Plan vorschlagen lassen, tauschen und abgeben, Kalender und Erinnerungen – auch als installierbare App mit Offline-Ansicht.]]></description>
-    <version>1.0.1</version>
+    <description lang="de"><![CDATA[Dienstplan für beliebige Dienste und Teams (z. B. Technik, Musik, Schlüsseldienst): Dienste mit eigenen Plätzen, Leuten, Verantwortlichen und Regeln anlegen, regelmäßige und einzelne Termine planen, einen fairen Plan vorschlagen lassen, tauschen und abgeben, Kalender und Erinnerungen (auf Wunsch per SMS) – auch als installierbare App mit Offline-Ansicht.]]></description>
+    <version>1.1.0</version>
     <licence>AGPL-3.0-or-later</licence>
     <author>Henoch Minich</author>
     <namespace>Dienstplan</namespace>

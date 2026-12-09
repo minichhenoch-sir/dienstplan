@@ -246,6 +246,8 @@ class CalendarService {
             $tz = $this->settings->timezone();
             $ev->add('DTSTART', (new \DateTime('@' . $start))->setTimezone($tz)->format('Ymd'), ['VALUE' => 'DATE']);
             $ev->add('DTEND', (new \DateTime('@' . $end))->setTimezone($tz)->format('Ymd'), ['VALUE' => 'DATE']);
+            // als „frei“ eintragen: sonst gilt die Person die ganze Woche als beschäftigt (Besprechungsanfragen, Status „In einer Besprechung“)
+            $ev->add('TRANSP', 'TRANSPARENT');
         } else {
             $ev->add('DTSTART', new \DateTime('@' . $start));
             $ev->add('DTEND', new \DateTime('@' . $end));

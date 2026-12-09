@@ -60,6 +60,11 @@ class Settings {
         return $this->users->get($uid)?->getEMailAddress() ?: null;
     }
 
+    /** Handynummer einer Person ohne Konto (für SMS). */
+    public function personPhone(string $uid): ?string {
+        return $this->person($uid)['phone'] ?? null;
+    }
+
     /** @return string[] ausdrücklich festgelegte Gesamtverantwortliche */
     public function leads(): array {
         $v = json_decode($this->appConfig->getValueString(self::APP, 'managers', '[]'), true);

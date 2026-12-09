@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.1.0 – 2026-12-09
+- **Erinnerung per SMS.** Ein Nextcloud-Admin richtet unter Mehr → Einstellungen → „SMS-Erinnerungen“ den Versand ein, wahlweise über einen **Anbieter** (seven.io oder Twilio, kostet je SMS) oder über ein **eigenes Android-Handy** mit der App „SMS Gateway for Android“ (lokal im eigenen Netz oder über deren Cloud; die SMS laufen über den Handyvertrag). Zugangsdaten werden als vertraulich gespeichert und nicht wieder angezeigt. „Test-SMS an mich“ prüft die Einrichtung.
+- **Jede Person entscheidet selbst** (Meine → Benachrichtigungen → „Erinnerung per SMS“): wann (z. B. 1 Tag vorher, Vorgabe: keine SMS) und an welche Nummer; leer = Nummer aus dem Nextcloud-Profil. Eine SMS je Dienst, zusätzlich zu den bisherigen Erinnerungen. **Nachtruhe:** zwischen 21 und 8 Uhr wird keine SMS verschickt, sie kommt um 8 Uhr (außer der Dienst beginnt vorher).
+- **Personen ohne Konto** können eine Handynummer bekommen (Bearbeiten in der Mitgliederliste); dann kommt 1 Tag vor jedem Dienst eine SMS. Per SMS gehen nur Erinnerungen, keine anderen Nachrichten.
+- **Wochendienste im Kalender als „frei“:** Die ganztägigen Wochen-Einträge (Mo–So) stehen jetzt als „frei“ im Kalender. Vorher galt die Person die ganze Woche als beschäftigt (Besprechungsanfragen, ggf. Status „In einer Besprechung“). Dienste mit Uhrzeit bleiben „belegt“. Bestehende Einträge werden beim nächsten Abgleich angepasst.
+
 ## 1.0.1 – 2026-12-02
 - **Autor** im App Store mit vollem Namen („Henoch Minich“ statt „H. Minich“). Funktion der App unverändert.
 

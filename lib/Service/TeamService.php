@@ -67,7 +67,7 @@ class TeamService {
                 $ext = Settings::isExternal($uid);
                 $out[$uid] = ['uid' => $uid, 'name' => $this->settings->displayName($uid), 'experienced' => $f['experienced'], 'active' => $f['active'], 'manual' => true, 'inGroup' => false,
                     'positions' => $f['positions'] ?? [], 'groupPositions' => $all, 'groups' => []] + self::rhythmPart($f)
-                    + ($ext ? ['external' => true, 'email' => $this->settings->email($uid)] : []);
+                    + ($ext ? ['external' => true, 'email' => $this->settings->email($uid), 'phone' => $this->settings->personPhone($uid)] : []);
             }
         }
         // erlaubte Plätze = Gruppen-Plätze, ggf. je Person weiter eingeschränkt (leer = alle)

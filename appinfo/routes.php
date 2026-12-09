@@ -54,6 +54,8 @@ return [
         ['name' => 'api#myNotify', 'url' => '/api/mynotify', 'verb' => 'GET'],
         ['name' => 'api#saveMyNotify', 'url' => '/api/mynotify', 'verb' => 'POST'],
         ['name' => 'api#testNotify', 'url' => '/api/notify/test', 'verb' => 'POST'],
+        ['name' => 'api#testSms', 'url' => '/api/sms/test', 'verb' => 'POST'],
+        ['name' => 'api#saveSms', 'url' => '/api/sms', 'verb' => 'POST'],
         ['name' => 'api#holidays', 'url' => '/api/holidays', 'verb' => 'GET'],
         ['name' => 'api#saveHolidays', 'url' => '/api/holidays', 'verb' => 'POST'],
         ['name' => 'api#refreshHolidays', 'url' => '/api/holidays/refresh', 'verb' => 'POST'],

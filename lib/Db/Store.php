@@ -335,17 +335,17 @@ class Store {
     }
 
     // ---- Personen ohne Nextcloud-Konto ----
-    /** @return array<int,array{id:int,name:string,email:?string}> */
+    /** @return array<int,array{id:int,name:string,email:?string,phone:?string}> */
     public function persons(): array {
         $out = [];
         foreach ($this->all('dp_persons', [], 'name') as $r) {
-            $out[(int)$r['id']] = ['id' => (int)$r['id'], 'name' => (string)$r['name'], 'email' => $r['email'] ?: null];
+            $out[(int)$r['id']] = ['id' => (int)$r['id'], 'name' => (string)$r['name'], 'email' => $r['email'] ?: null, 'phone' => ($r['phone'] ?? null) ?: null];
         }
         return $out;
     }
 
-    public function savePerson(?int $id, string $name, ?string $email): int {
-        $d = ['name' => $name, 'email' => $email];
+    public function savePerson(?int $id, string $name, ?string $email, ?string $phone = null): int {
+        $d = ['name' => $name, 'email' => $email, 'phone' => $phone];
         if ($id) {
             $this->update('dp_persons', $id, $d);
             return $id;

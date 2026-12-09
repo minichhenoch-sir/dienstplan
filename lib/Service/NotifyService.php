@@ -5,6 +5,7 @@ namespace OCA\Dienstplan\Service;
 
 use OCA\Dienstplan\AppInfo\Application;
 use OCA\Dienstplan\Db\Store;
+use OCP\Accounts\IAccountManager;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IConfig;
 use OCP\IDBConnection;
@@ -29,30 +30,89 @@ class NotifyService {
         private TeamService $teams,
         private Store $store,
         private LoggerInterface $logger,
+        private SmsService $sms,
+        private IAccountManager $accounts,
     ) {
     }
 
     // ---------------------------------------------------------- Einstellungen
 
+    /**
+     * sms = Minuten vor Beginn für die SMS-Erinnerung (0 = keine SMS), phone = eigene Handynummer,
+     * profilePhone = Nummer aus dem Nextcloud-Profil (wird genommen, wenn keine eigene eingetragen ist).
+     */
     public function prefs(string $uid): array {
         if (Settings::isExternal($uid)) {
-            // Person ohne Konto: Mails (falls Adresse hinterlegt), Erinnerung 1 Tag vorher
-            return ['mail' => true, 'reminders' => [24 * 60], 'email' => $this->settings->email($uid)];
+            // Person ohne Konto: Mails (falls Adresse hinterlegt), Erinnerung 1 Tag vorher – per SMS, wenn eine Handynummer hinterlegt ist
+            $phone = $this->settings->personPhone($uid);
+            return ['mail' => true, 'reminders' => [24 * 60], 'email' => $this->settings->email($uid),
+                'sms' => $phone ? 24 * 60 : 0, 'phone' => $phone, 'profilePhone' => null, 'smsAvailable' => $this->sms->enabled()];
         }
         $r = json_decode($this->config->getUserValue($uid, Settings::APP, 'reminders', 'null'), true);
         return [
             'mail' => $this->config->getUserValue($uid, Settings::APP, 'notify_mail', '1') === '1',
             'reminders' => is_array($r) ? array_values(array_map('intval', $r)) : [24 * 60],
             'email' => $this->users->get($uid)?->getEMailAddress(),
+            'sms' => (int)$this->config->getUserValue($uid, Settings::APP, 'sms_minutes', '0'),
+            'phone' => $this->config->getUserValue($uid, Settings::APP, 'sms_phone', '') ?: null,
+            'profilePhone' => $this->profilePhone($uid),
+            'smsAvailable' => $this->sms->enabled(),
         ];
     }
 
-    /** @param int[] $reminders Minuten vor Beginn */
-    public function savePrefs(string $uid, bool $mail, array $reminders): void {
+    private function profilePhone(string $uid): ?string {
+        try {
+            $u = $this->users->get($uid);
+            $v = $u ? trim((string)$this->accounts->getAccount($u)->getProperty(IAccountManager::PROPERTY_PHONE)->getValue()) : '';
+            return $v !== '' ? $v : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** Nummer, an die SMS gehen (eigene, sonst aus dem Profil), oder null */
+    public function smsNumber(string $uid): ?string {
+        $p = $this->prefs($uid);
+        return SmsService::normalize((string)($p['phone'] ?? '')) ?? SmsService::normalize((string)($p['profilePhone'] ?? ''));
+    }
+
+    /**
+     * @param int[] $reminders Minuten vor Beginn
+     * @param int|null $sms Minuten vor Beginn für die SMS (0 = aus, null = unverändert)
+     * @return string|null Fehlermeldung
+     */
+    public function savePrefs(string $uid, bool $mail, array $reminders, ?int $sms = null, ?string $phone = null): ?string {
         $r = array_values(array_unique(array_filter(array_map('intval', $reminders), fn ($m) => $m >= 5 && $m <= 14 * 24 * 60)));
         sort($r);
         $this->config->setUserValue($uid, Settings::APP, 'notify_mail', $mail ? '1' : '0');
         $this->config->setUserValue($uid, Settings::APP, 'reminders', json_encode(array_slice($r, 0, 5)));
+        if ($phone !== null) {
+            $phone = trim($phone);
+            if ($phone !== '' && SmsService::normalize($phone) === null) {
+                return 'Die Handynummer ist ungültig (z. B. 0171 1234567 oder +49 171 1234567).';
+            }
+            $this->config->setUserValue($uid, Settings::APP, 'sms_phone', $phone === '' ? '' : SmsService::normalize($phone));
+        }
+        if ($sms !== null) {
+            $sms = $sms <= 0 ? 0 : max(5, min(14 * 24 * 60, $sms));
+            $this->config->setUserValue($uid, Settings::APP, 'sms_minutes', (string)$sms);
+            if ($sms > 0 && !$this->smsNumber($uid)) {
+                return 'Gespeichert – aber ohne Handynummer kommt keine SMS an.';
+            }
+        }
+        return null;
+    }
+
+    /** Test-SMS an die eigene Nummer. @return string|null Fehlermeldung */
+    public function testSms(string $uid): ?string {
+        if (!$this->sms->enabled()) {
+            return 'SMS-Versand ist nicht eingerichtet.';
+        }
+        $to = $this->smsNumber($uid);
+        if (!$to) {
+            return 'Keine Handynummer eingetragen.';
+        }
+        return $this->sms->send($to, 'Dienstplan: Test-SMS – der SMS-Versand funktioniert.');
     }
 
     // ---------------------------------------------------------------- Senden
@@ -244,6 +304,23 @@ class NotifyService {
         }
     }
 
+    /**
+     * Nachtruhe für SMS (21–8 Uhr): fällige SMS warten bis 8 Uhr – außer der Dienst beginnt vorher.
+     * Beispiel: Wochendienst ab Montag 0 Uhr, „1 Tag vorher“ → SMS am Sonntag um 8 Uhr statt um Mitternacht.
+     */
+    private function smsQuiet(int $now, int $start): bool {
+        $d = (new \DateTimeImmutable('@' . $now))->setTimezone($this->settings->timezone());
+        $h = (int)$d->format('G');
+        if ($h >= 8 && $h < 21) {
+            return false;
+        }
+        $wake = $d->setTime(8, 0);
+        if ($h >= 21) {
+            $wake = $wake->modify('+1 day');
+        }
+        return $start > $wake->getTimestamp();
+    }
+
     /** Fällige Erinnerungen senden. @return int Anzahl */
     public function sendReminders(int $now): int {
         $events = array_filter($this->store->events($now, $now + 15 * 86400), fn ($e) => !$e['cancelled'] && in_array(true, $e['svc'], true));
@@ -256,6 +333,17 @@ class NotifyService {
                 }
                 foreach ($a as $pos => $uid) {
                     $p = $this->prefs($uid);
+                    $others = array_map(fn ($u) => $this->settings->displayName($u), array_values(array_filter($a, fn ($u, $op) => $op !== $pos, ARRAY_FILTER_USE_BOTH)));
+                    // SMS: eigener Zeitpunkt, höchstens eine je Dienst
+                    if ($p['smsAvailable'] && $p['sms'] > 0 && $ev['start'] > $now && $ev['start'] - $p['sms'] * 60 <= $now
+                        && !$this->smsQuiet($now, $ev['start']) && ($to = $this->smsNumber($uid)) && $this->markSent("s:{$ev['id']}:$sid:$pos:$uid")) {
+                        $err = $this->sms->send($to, 'Dienstplan – Erinnerung: ' . $this->slot($ev, $sid, $pos) . ($others ? '. Mit ' . implode(', ', $others) . '.' : ''));
+                        if ($err !== null) {
+                            $this->logger->warning('SMS-Erinnerung an ' . $uid . ': ' . $err, ['app' => Settings::APP]);
+                        } else {
+                            $count++;
+                        }
+                    }
                     if (Settings::isExternal($uid) && !$p['email']) {
                         continue; // ohne Konto und ohne Mail-Adresse: nicht erreichbar
                     }
@@ -271,7 +359,6 @@ class NotifyService {
                     foreach ($due as $d) {
                         $this->markSent("r:{$ev['id']}:$sid:$pos:$uid:$d");
                     }
-                    $others = array_map(fn ($u) => $this->settings->displayName($u), array_values(array_filter($a, fn ($u, $op) => $op !== $pos, ARRAY_FILTER_USE_BOTH)));
                     $this->send($uid, 'reminder', 'Erinnerung: ' . $this->slot($ev, $sid, $pos),
                         $others ? 'Mit ' . implode(', ', $others) . '.' : '', 'reminder', $ev['id'] . ':' . $sid . ':' . $pos);
                     $count++;

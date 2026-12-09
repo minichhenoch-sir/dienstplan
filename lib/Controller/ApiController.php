@@ -10,6 +10,7 @@ use OCA\Dienstplan\Service\HolidayService;
 use OCA\Dienstplan\Service\NotifyService;
 use OCA\Dienstplan\Service\PlanService;
 use OCA\Dienstplan\Service\Settings;
+use OCA\Dienstplan\Service\SmsService;
 use OCA\Dienstplan\Service\SwapService;
 use OCA\Dienstplan\Service\TeamService;
 use OCP\App\IAppManager;
@@ -37,6 +38,7 @@ class ApiController extends Controller {
         private LoggerInterface $logger,
         private IAppManager $appManager,
         private HolidayService $holidays,
+        private SmsService $sms,
     ) {
         parent::__construct(Application::APP_ID, $request);
         $this->uid = $session->getUser()?->getUID() ?? '';
@@ -152,9 +154,13 @@ class ApiController extends Controller {
             'leads' => array_map(fn ($u) => ['uid' => $u, 'name' => $this->settings->displayName($u)], $this->settings->leads()),
             'sharedAll' => $this->settings->sharedAllOwner() === '' ? null : $this->settings->displayName($this->settings->sharedAllOwner()),
             'calImport' => $this->settings->calImport(),
+            'smsEnabled' => $this->sms->enabled(),
         ];
         if ($lead) {
             $data['groups'] = $this->settings->groupList();
+        }
+        if ($data['isAdmin']) {
+            $data['smsConfig'] = $this->sms->adminConfig();
         }
         return new JSONResponse($data);
     }
@@ -497,7 +503,7 @@ class ApiController extends Controller {
      * Mit serviceId wird die neue Person gleich Mitglied dieses Dienstes.
      */
     #[NoAdminRequired]
-    public function savePerson(string $name = '', string $email = '', string $uid = '', int $serviceId = 0): JSONResponse {
+    public function savePerson(string $name = '', string $email = '', string $uid = '', int $serviceId = 0, string $phone = ''): JSONResponse {
         if (!$this->anyManager() || ($serviceId && !$this->canService($serviceId))) {
             return $this->forbidden('Nur Verantwortliche.');
         }
@@ -509,6 +515,10 @@ class ApiController extends Controller {
         if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return $this->bad('Die E-Mail-Adresse ist ungültig.');
         }
+        $phone = trim($phone);
+        if ($phone !== '' && SmsService::normalize($phone) === null) {
+            return $this->bad('Die Handynummer ist ungültig (z. B. 0171 1234567 oder +49 171 1234567).');
+        }
         $id = null;
         if ($uid !== '') {
             if (!$this->settings->person($uid)) {
@@ -516,7 +526,7 @@ class ApiController extends Controller {
             }
             $id = (int)substr($uid, strlen(Settings::EXT));
         }
-        $id = $this->store->savePerson($id, mb_substr($name, 0, 100), $email === '' ? null : mb_substr($email, 0, 254));
+        $id = $this->store->savePerson($id, mb_substr($name, 0, 100), $email === '' ? null : mb_substr($email, 0, 254), $phone === '' ? null : SmsService::normalize($phone));
         $uid = Settings::EXT . $id;
         if ($serviceId) {
             $this->store->saveMember($serviceId, $uid, true, true, true, []);
@@ -1017,9 +1027,30 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
-    public function saveMyNotify(bool $mail = true, array $reminders = []): JSONResponse {
-        $this->notify->savePrefs($this->uid, $mail, $reminders);
-        return $this->myNotify();
+    public function saveMyNotify(bool $mail = true, array $reminders = [], ?int $sms = null, ?string $phone = null): JSONResponse {
+        $warn = $this->notify->savePrefs($this->uid, $mail, $reminders, $sms, $phone);
+        if ($warn !== null && str_starts_with($warn, 'Die Handynummer')) {
+            return $this->bad($warn);
+        }
+        return new JSONResponse($this->notify->prefs($this->uid) + ($warn !== null ? ['warning' => $warn] : []));
+    }
+
+    /** Test-SMS an die eigene Handynummer. */
+    #[NoAdminRequired]
+    public function testSms(): JSONResponse {
+        $err = $this->notify->testSms($this->uid);
+        return $err === null ? new JSONResponse(['ok' => true, 'to' => $this->notify->smsNumber($this->uid)])
+            : new JSONResponse(['error' => $err], Http::STATUS_BAD_GATEWAY);
+    }
+
+    /** SMS-Versand einrichten (nur Nextcloud-Admins: Zugangsdaten zu Anbieter bzw. Android-Handy). */
+    #[NoAdminRequired]
+    public function saveSms(): JSONResponse {
+        if (!$this->settings->isAdmin($this->uid)) {
+            return $this->forbidden('Nur Nextcloud-Admins richten den SMS-Versand ein.');
+        }
+        $this->sms->saveConfig($this->body());
+        return $this->state();
     }
 
     #[NoAdminRequired]

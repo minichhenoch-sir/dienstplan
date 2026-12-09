@@ -569,13 +569,17 @@
 	function personSheet(p, serviceId) {
 		const name = h('input', { type: 'text', value: p ? p.name : '', placeholder: 'Vor- und Nachname', maxlength: 100 })
 		const mail = h('input', { type: 'email', value: p ? (p.email || '') : '', placeholder: 'name@beispiel.de' })
+		const phone = h('input', { type: 'tel', value: p ? (p.phone || '') : '', placeholder: '0171 1234567', maxlength: 32 })
+		const withSms = S().smsEnabled || (p && p.phone)
 		openSheet(p ? 'Person ohne Konto bearbeiten' : 'Person ohne Konto hinzufügen',
 			h('p', { class: 'dp-hint' }, 'Für Personen ohne Nextcloud-Konto. Sie werden ganz normal eingeteilt, können die App aber nicht öffnen: '
 				+ 'Abmelden, Abgeben und Tauschen tragen Verantwortliche für sie ein. Mit E-Mail-Adresse bekommen sie Änderungen und Erinnerungen per Mail.'),
-			h('div', { class: 'dp-form' }, field('Name', name, 'is-wide'), field('E-Mail (freiwillig)', mail, 'is-wide')),
+			h('div', { class: 'dp-form' }, field('Name', name, 'is-wide'), field('E-Mail (freiwillig)', mail, 'is-wide'),
+				withSms ? field('Handy für SMS-Erinnerung (freiwillig)', phone, 'is-wide') : null),
+			withSms ? h('p', { class: 'dp-hint' }, 'Mit Handynummer kommt 1 Tag vor jedem Dienst eine SMS (nachts erst um 8 Uhr). Nur mit Einverständnis der Person eintragen.') : null,
 			h('div', { class: 'dp-row-end' }, btn('Abbrechen', () => closeSheet()), btn(p ? 'Speichern' : 'Hinzufügen', async () => {
 				if (!name.value.trim()) { toast('Bitte einen Namen angeben.', true); name.focus(); return }
-				const r = await act(() => api('POST', '/persons', { uid: p ? p.uid : '', name: name.value, email: mail.value, serviceId: p ? 0 : serviceId }),
+				const r = await act(() => api('POST', '/persons', { uid: p ? p.uid : '', name: name.value, email: mail.value, phone: phone.value, serviceId: p ? 0 : serviceId }),
 					p ? 'Gespeichert' : name.value.trim() + ' hinzugefügt')
 				if (r) closeSheet()
 			}, 'is-primary')))
@@ -1468,13 +1472,32 @@
 		draw()
 		const add = h('select', {}, h('option', { value: '' }, '+ Erinnerung …'), ...REMINDERS.map(([m, t]) => h('option', { value: m }, t + ' vorher')))
 		add.addEventListener('change', () => { const m = +add.value; if (m && !list.includes(m)) { list.push(m); list.sort((a, b) => a - b); draw() } add.value = '' })
+		// SMS-Erinnerung (nur wenn ein Admin den SMS-Versand eingerichtet hat)
+		const smsSel = h('select', {}, h('option', { value: 0 }, 'keine SMS'), ...REMINDERS.map(([m, t]) => h('option', { value: m }, t + ' vorher')))
+		smsSel.value = String(p.sms || 0)
+		const phone = h('input', { type: 'tel', value: p.phone || '', placeholder: p.profilePhone || '0171 1234567', maxlength: 32 })
+		const smsOut = h('p', { class: 'dp-hint' })
+		const smsPart = p.smsAvailable ? [
+			h('div', { class: 'dp-sub' }, 'Erinnerung per SMS'),
+			h('div', { class: 'dp-form' }, field('Wann', smsSel), field('Handynummer', phone, 'is-wide')),
+			h('p', { class: 'dp-hint' }, 'Eine SMS je Dienst, zusätzlich zu den Erinnerungen oben. Nachts (21–8 Uhr) kommt sie erst um 8 Uhr.'
+				+ (p.profilePhone ? ' Leer lassen = Nummer aus deinem Nextcloud-Profil.' : '')),
+			h('div', { class: 'dp-row-start' }, btn('Test-SMS an mich', async () => {
+				smsOut.textContent = ''
+				try { const r = await api('POST', '/sms/test', {}); smsOut.textContent = 'Test-SMS an ' + r.to + ' gesendet.' } catch (e) { smsOut.textContent = e.message }
+			}, 'is-small is-ghost')), smsOut] : []
+		const saveBody = () => Object.assign({ mail: mail.checked, reminders: list }, p.smsAvailable ? { sms: +smsSel.value, phone: phone.value } : {})
 		return h('section', { class: 'dp-card' },
 			h('h3', {}, 'Benachrichtigungen'),
 			h('p', { class: 'dp-hint' }, 'Nextcloud-Benachrichtigung bei neuem Plan, Änderungen, Tauschanfragen und „Ersatz gesucht“ – für alle deine Dienste.'),
 			h('label', { class: 'dp-switch' }, mail, h('span', {}, 'Zusätzlich per E-Mail' + (p.email ? ` (${p.email})` : ''))),
 			p.email ? null : h('p', { class: 'dp-warn-text' }, 'In deinem Nextcloud-Profil ist keine E-Mail-Adresse eingetragen.'),
 			h('div', { class: 'dp-sub' }, 'Erinnerung vor dem Dienst'), chips, add,
-			h('div', { class: 'dp-row-end' }, btn('Speichern', () => act(() => api('POST', '/mynotify', { mail: mail.checked, reminders: list }), 'Gespeichert'), 'is-small')))
+			...smsPart,
+			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
+				const r = await act(() => api('POST', '/mynotify', saveBody()), 'Gespeichert')
+				if (r && r.warning) toast(r.warning, true)
+			}, 'is-small')))
 	}
 
 	// ------------------------------------------------------------ Anfragen
@@ -2102,7 +2125,7 @@
 					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'In der Reihenfolge nach oben', disabled: !online || idx === 0, onclick: () => moveTurn(idx, -1) }, '▲'),
 					h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'In der Reihenfolge nach unten', disabled: !online || idx === s.members.length - 1, onclick: () => moveTurn(idx, 1) }, '▼')) : null,
 				h('div', { class: 'dp-grow' }, h('strong', {}, p.name), p.inGroup ? ((p.groups || []).length && (s.groups || []).length > 1 ? h('span', { class: 'dp-hint' }, ' · ' + p.groups.map(gName).join(', ')) : null)
-					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
+					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail') + (p.phone ? ' · SMS ' + p.phone : '')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
 					h('div', { class: 'dp-bar' }, ...x.pos.map((n, i) => h('span', { style: { width: (n / max * 100) + '%', background: slotColor(s.id, i + 1) } }))),
 					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (s.positions.length > 1 ? ' · ' + s.positions.map((pn, i) => `${pn} ${x.pos[i] || 0}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
 					posBoxes.length ? h('div', { class: 'dp-member-pos', title: 'Welche Plätze diese Person übernehmen kann' }, h('span', { class: 'dp-hint' }, 'Plätze:'),
@@ -2302,6 +2325,47 @@
 				}, 'is-primary')))
 	}
 
+	/** SMS-Versand einrichten (nur Nextcloud-Admins) */
+	function smsAdminCard() {
+		const c = S().smsConfig
+		const prov = h('select', {}, ...[['', 'aus'], ['seven', 'seven.io (Anbieter, kostet je SMS)'], ['twilio', 'Twilio (Anbieter, kostet je SMS)'], ['android', 'eigenes Android-Handy (SMS Gateway for Android)']]
+			.map(([v, l]) => h('option', { value: v, selected: (c.provider || '') === v }, l)))
+		const inp = (k, ph, type = 'text') => h('input', { type, value: c[k] || '', placeholder: ph, autocomplete: 'off' })
+		const secret = (k) => h('input', { type: 'password', value: '', placeholder: c[k + '_set'] ? 'gespeichert – leer lassen zum Behalten' : '', autocomplete: 'new-password' })
+		const f = {
+			seven_key: secret('seven_key'), seven_from: inp('seven_from', 'z. B. Gemeinde (max. 11 Zeichen)'),
+			twilio_sid: inp('twilio_sid', 'AC…'), twilio_token: secret('twilio_token'), twilio_from: inp('twilio_from', '+49… (Twilio-Nummer)'),
+			android_url: inp('android_url', 'http://192.168.1.50:8080 oder https://api.sms-gate.app/3rdparty/v1'), android_user: inp('android_user', 'Benutzername aus der App'), android_pass: secret('android_pass'),
+		}
+		const parts = {
+			seven: h('div', {}, h('div', { class: 'dp-form' }, field('API-Schlüssel', f.seven_key, 'is-wide'), field('Absendername (freiwillig)', f.seven_from, 'is-wide')),
+				h('p', { class: 'dp-hint' }, 'Konto bei seven.io anlegen, Guthaben aufladen, unter „Entwickler“ einen API-Schlüssel erzeugen.')),
+			twilio: h('div', {}, h('div', { class: 'dp-form' }, field('Account SID', f.twilio_sid, 'is-wide'), field('Auth Token', f.twilio_token, 'is-wide'), field('Absender-Nummer', f.twilio_from, 'is-wide')),
+				h('p', { class: 'dp-hint' }, 'Daten aus der Twilio-Konsole; die Absender-Nummer muss in Twilio gekauft bzw. freigeschaltet sein.')),
+			android: h('div', {}, h('div', { class: 'dp-form' }, field('Adresse', f.android_url, 'is-wide'), field('Benutzername', f.android_user, 'is-wide'), field('Passwort', f.android_pass, 'is-wide')),
+				h('p', { class: 'dp-hint' }, 'App „SMS Gateway for Android“ (sms-gate.app) auf einem Handy mit SIM-Karte installieren. „Lokaler Server“: Adresse und Zugang stehen in der App – '
+					+ 'das Handy muss im selben Netz wie die Nextcloud sein und immer an bleiben. „Cloud-Server“: Adresse https://api.sms-gate.app/3rdparty/v1. Die SMS laufen über den Handyvertrag.')),
+		}
+		const draw = () => { Object.entries(parts).forEach(([k, el]) => { el.hidden = prov.value !== k }) }
+		prov.addEventListener('change', draw); draw()
+		const out = h('p', { class: 'dp-hint' })
+		return h('section', { class: 'dp-card' }, h('h3', {}, 'SMS-Erinnerungen'),
+			h('p', { class: 'dp-hint' }, 'Wenn eingerichtet, kann jede Person unter „Meine“ eine SMS-Erinnerung mit eigener Handynummer einschalten; für Personen ohne Konto tragen Verantwortliche die Nummer ein. '
+				+ 'Es gehen nur Erinnerungen per SMS raus. Die Nummern gehen an den gewählten Anbieter – vorher das Einverständnis klären.'),
+			h('div', { class: 'dp-form' }, field('Versand über', prov, 'is-wide')), parts.seven, parts.twilio, parts.android,
+			h('div', { class: 'dp-row-end' },
+				btn('Test-SMS an mich', async () => {
+					out.textContent = ''
+					try { const r = await api('POST', '/sms/test', {}); out.textContent = 'Test-SMS an ' + r.to + ' gesendet.' } catch (e) { out.textContent = e.message + (/Handynummer/.test(e.message) ? ' (unter „Meine“ → Benachrichtigungen eintragen)' : '') }
+				}, 'is-small'),
+				btn('Speichern', async () => {
+					const body = { provider: prov.value }
+					Object.entries(f).forEach(([k, el]) => { body[k] = el.value })
+					const r = await act(() => api('POST', '/sms', body), 'Gespeichert')
+					if (r) renderView()
+				}, 'is-primary')), out)
+	}
+
 	function moreSettings() {
 		const out = []
 		if (S().isAdmin) {
@@ -2333,6 +2397,7 @@
 						if (r) { try { const x = await api('GET', '/holidays'); B.holidayPrefs = x.prefs; B.holidays = x.holidays } catch (e) { /* kommt mit dem nächsten Laden */ } renderView() }
 					}, 'is-primary'))))
 		}
+		if (S().isAdmin && S().smsConfig) out.push(smsAdminCard())
 		if (isLead()) {
 			// gemeinsamer Nextcloud-Kalender: ein Eintrag je Termin mit allen Diensten
 			const on = h('input', { type: 'checkbox', checked: !!S().sharedAll })
