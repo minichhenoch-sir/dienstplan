@@ -2466,6 +2466,16 @@
 		return out
 	}
 
+	/** Künftige Plätze einer Person in einem Dienst (auch Entwürfe; nächste 6 Monate) */
+	const futureCount = (sid, uid) => allEvents(true).filter((e) => !e.cancelled && e.end * 1000 > Date.now())
+		.reduce((n, e) => n + (e.parts || []).filter((x) => x.service === sid).reduce((m, x) => m + Object.values(assignOf(x)).filter((u) => u === uid).length, 0), 0)
+	/** Person hört auf: sollen ihre künftigen Plätze frei werden? → 'free' | 'keep' | '' */
+	const askFree = (s, p, title, verb) => {
+		const n = futureCount(s.id, p.uid)
+		return choose(title, `${p.name} ist in „${s.name}“ noch ${n}-mal eingeteilt. Was soll mit ${n === 1 ? 'diesem Platz' : 'diesen Plätzen'} passieren?`,
+			[['free', `${verb} und ${n === 1 ? 'Platz' : n + ' Plätze'} frei machen`, 'is-primary'], ['keep', `${verb}, Einteilung bleibt`], ['', 'Abbrechen', 'is-ghost']])
+	}
+
 	function serviceDetail(s) {
 		const gName = (gid) => ((S().groups || []).find((g) => g.id === gid) || { name: gid }).name
 		const st = Object.fromEntries(((B.stats || {})[s.id] || []).map((x) => [x.uid, x]))
@@ -2493,7 +2503,14 @@
 			const saveP = () => act(() => api('POST', '/members', { serviceId: s.id, uid: p.uid, experienced: exp.checked, active: actv.checked,
 				positions: posBoxes.length ? savedPos : null }), 'Gespeichert')
 			exp.addEventListener('change', saveP)
-			actv.addEventListener('change', () => {
+			actv.addEventListener('change', async () => {
+				if (!actv.checked && futureCount(s.id, p.uid)) {
+					actv.checked = true // bleibt an, bis entschieden ist (auch bei ✕)
+					const c = await askFree(s, p, 'Nicht mehr einteilen?', 'Ausschalten')
+					if (!c) return
+					actv.checked = false
+					if (c === 'free') { syncPos(); if (await act(() => api('POST', '/members/free', { serviceId: s.id, uid: p.uid }))) saveP(); return }
+				}
 				if (actv.checked && !savedPos.some((x) => gp.includes(x))) savedPos = gp.slice()
 				syncPos(); saveP()
 			})
@@ -2530,7 +2547,16 @@
 				s.newbieRule ? h('label', { class: 'dp-mini-switch' }, exp, h('span', {}, 'erfahren')) : null,
 				h('label', { class: 'dp-mini-switch' }, actv, h('span', {}, 'aktiv')),
 				p.external ? btn('Bearbeiten', () => personSheet(p), 'is-small is-ghost') : null,
-				!p.inGroup ? btn('Entfernen', async () => { if (await ask('Aus dem Dienst entfernen?', `${p.name} aus „${s.name}“ entfernen?`, 'Entfernen', true)) act(() => api('POST', '/members/remove', { serviceId: s.id, uid: p.uid }), 'Entfernt') }, 'is-small is-ghost') : null)
+				!p.inGroup ? btn('Entfernen', async () => {
+					const n = futureCount(s.id, p.uid)
+					if (!n) {
+						if (await ask('Aus dem Dienst entfernen?', `${p.name} aus „${s.name}“ entfernen?`, 'Entfernen', true)) act(() => api('POST', '/members/remove', { serviceId: s.id, uid: p.uid }), 'Entfernt')
+						return
+					}
+					const c = await askFree(s, p, 'Aus dem Dienst entfernen?', 'Entfernen')
+					if (!c) return
+					act(async () => { if (c === 'free') await api('POST', '/members/free', { serviceId: s.id, uid: p.uid }); return api('POST', '/members/remove', { serviceId: s.id, uid: p.uid }) }, c === 'free' ? 'Entfernt – die Plätze sind frei' : 'Entfernt')
+				}, 'is-small is-ghost') : null)
 		})
 		const a = h('select', {}, ...s.members.map((p) => h('option', { value: p.uid }, p.name)))
 		const b = h('select', {}, ...s.members.map((p) => h('option', { value: p.uid }, p.name)))

@@ -1,5 +1,9 @@
 # Änderungen
 
+## 1.6.0 – 2026-12-25
+- **Person hört auf:** Beim Entfernen aus einem Dienst und beim Ausschalten von „aktiv“ fragt die App, ob die künftigen Plätze der Person frei werden sollen oder die Einteilung bleibt. Frei gewordene Plätze stehen als „offen“ im Plan; die Person erfährt davon wie bei jeder Änderung erst auf Knopfdruck.
+- **Gelöschte Nextcloud-Konten:** Wird ein Konto gelöscht, werden seine künftigen Plätze frei, es verschwindet aus Diensten und Gruppen, und die Verantwortlichen bekommen eine Nachricht mit den freien Plätzen. Vergangene Dienste bleiben stehen.
+
 ## 1.5.1 – 2026-12-25
 - **Behoben: Fehlgeschlagene E-Mails blieben unbemerkt.** Nach „Senden“ bzw. „Freigeben und benachrichtigen“ nennt die App jetzt, bei wem die E-Mail nicht verschickt werden konnte. Hat die Person kein Nextcloud-Konto und kein Push (hat also gar nichts erfahren), bleibt ihre Änderung in der Leiste offen, und Erinnerungen werden erneut versucht.
 - **Behoben:** Wurde ein abgegebener Dienst mit „Alles neu einteilen“ neu vergeben, stand er weiter als „Ersatz gesucht“ da.

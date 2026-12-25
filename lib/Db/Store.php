@@ -869,6 +869,52 @@ class Store {
         $this->update('dp_swaps', $id, ['status' => $status, 'decided' => time(), 'decided_by' => $by]);
     }
 
+    /**
+     * Gelöschtes Konto überall austragen (Mitglied, Verantwortung, Paare, Abwesenheiten, Gruppen, „Wer dient?“, Push, offene Mitteilungen).
+     * @return array<int,string> Dienste, deren Teamkalender diesem Konto gehörte: id => Name
+     */
+    public function forgetUser(string $uid): array {
+        foreach (['dp_members', 'dp_absence', 'dp_push', 'dp_told'] as $t) {
+            $this->deleteWhere($t, ['uid' => $uid]);
+        }
+        $this->deleteWhere('dp_pairs', ['uid_a' => $uid]);
+        $this->deleteWhere('dp_pairs', ['uid_b' => $uid]);
+        foreach ($this->all('dp_swaps', ['status' => 'open']) as $r) {
+            if ($r['from_uid'] === $uid || $r['to_uid'] === $uid) {
+                $this->closeSwap((int)$r['id'], 'void', '');
+            }
+        }
+        $without = fn (array $l) => array_values(array_diff($l, [$uid]));
+        foreach ($this->castGroups() as $g) {
+            if (in_array($uid, $g['leaders'], true) || in_array($uid, $g['members'], true)) {
+                $this->saveGroup($g['id'], ['leaders' => $without($g['leaders']), 'members' => $without($g['members'])] + $g);
+            }
+        }
+        foreach ($this->all('dp_cast') as $r) {
+            $u = self::json($r['uids']);
+            if (in_array($uid, $u, true)) {
+                $rest = $without($u);
+                if (!$rest && (int)$r['group_id'] === 0) {
+                    $this->deleteWhere('dp_cast', ['id' => (int)$r['id']]);
+                } else {
+                    $this->update('dp_cast', (int)$r['id'], ['uids' => $rest ? json_encode($rest) : null]);
+                }
+            }
+        }
+        $lost = [];
+        foreach ($this->services() as $sid => $s) {
+            $d = in_array($uid, $s['managers'], true) ? ['managers' => $without($s['managers'])] : [];
+            if ($s['sharedOwner'] === $uid) {
+                $lost[$sid] = $s['name'];
+                $d += ['sharedOwner' => '', 'sharedWith' => []];
+            }
+            if ($d) {
+                $this->saveService($sid, $d);
+            }
+        }
+        return $lost;
+    }
+
     /** Offene Anfragen zu einem Termin schließen (abgesagt oder neu eingeteilt). @param int|null $sid nur zu diesem Dienst */
     public function voidSwaps(int $eventId, string $by, ?int $sid = null): void {
         foreach ($this->all('dp_swaps', ['status' => 'open']) as $r) {

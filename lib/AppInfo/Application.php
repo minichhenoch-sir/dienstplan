@@ -21,6 +21,7 @@ class Application extends App implements IBootstrap {
         foreach (array_keys(\OCA\Dienstplan\Listener\CalendarListener::EVENTS) as $class) {
             $context->registerEventListener($class, \OCA\Dienstplan\Listener\CalendarListener::class);
         }
+        $context->registerEventListener(\OCP\User\Events\UserDeletedEvent::class, \OCA\Dienstplan\Listener\UserDeletedListener::class);
     }
 
     public function boot(IBootContext $context): void {

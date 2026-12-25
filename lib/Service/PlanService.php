@@ -178,6 +178,31 @@ class PlanService {
         return $out;
     }
 
+    /**
+     * Künftige Plätze einer Person frei machen (auch in Entwürfen). @param int|null $sid nur in diesem Dienst
+     * @return array<int,array{ev:array,sid:int,pos:int,published:bool}>
+     */
+    public function freeSlots(string $uid, ?int $sid, string $by): array {
+        $now = time();
+        $events = array_filter($this->store->events($now - 8 * 86400, $now + 3 * 366 * 86400), fn ($e) => $e['end'] > $now);
+        $assign = $this->store->assignments(array_column($events, 'id'));
+        $out = [];
+        foreach ($events as $ev) {
+            foreach ($assign[$ev['id']] ?? [] as $s => $a) {
+                foreach ($sid === null || $s === $sid ? array_keys($a, $uid, true) : [] as $pos) {
+                    $this->store->setAssignment($ev['id'], $s, $pos, null);
+                    foreach ($this->store->openSwapsForSlot($ev['id'], $s, $pos) as $sw) {
+                        $this->store->closeSwap($sw['id'], 'void', $by);
+                    }
+                    if (!$ev['cancelled']) {
+                        $out[] = ['ev' => $ev, 'sid' => $s, 'pos' => $pos, 'published' => !empty($ev['svc'][$s])];
+                    }
+                }
+            }
+        }
+        return $out;
+    }
+
     private function name(): callable {
         return fn ($u) => $this->settings->displayName($u);
     }

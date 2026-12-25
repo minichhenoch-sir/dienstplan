@@ -517,6 +517,20 @@ class ApiController extends Controller {
         return new JSONResponse(['ok' => true]);
     }
 
+    /** Alle künftigen Plätze einer Person in diesem Dienst frei machen (z. B. wenn sie aufhört). */
+    #[NoAdminRequired]
+    public function freeMember(int $serviceId, string $uid): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $freed = $this->plan->freeSlots($uid, $serviceId, $this->uid);
+        if ($freed) {
+            $this->changes->settle($this->uid, array_map(fn ($f) => $f['ev']['id'], $freed));
+            $this->sync();
+        }
+        return new JSONResponse(['freed' => count($freed)]);
+    }
+
     #[NoAdminRequired]
     public function removeMember(int $serviceId, string $uid): JSONResponse {
         if (!$this->canService($serviceId)) {

@@ -26,6 +26,7 @@ return [
         ['name' => 'api#deleteService', 'url' => '/api/services/{id}', 'verb' => 'DELETE'],
         ['name' => 'api#saveMember', 'url' => '/api/members', 'verb' => 'POST'],
         ['name' => 'api#removeMember', 'url' => '/api/members/remove', 'verb' => 'POST'],
+        ['name' => 'api#freeMember', 'url' => '/api/members/free', 'verb' => 'POST'],
         ['name' => 'api#saveMemberRhythm', 'url' => '/api/members/rhythm', 'verb' => 'POST'],
         ['name' => 'api#saveTurnus', 'url' => '/api/members/turnus', 'verb' => 'POST'],
         ['name' => 'api#addPair', 'url' => '/api/pairs', 'verb' => 'POST'],
