@@ -505,7 +505,7 @@ class Planner {
                 if (!$this->canWork($u, $g)) {
                     $ok = false;
                     $b = $this->availability->blockingFor($u, $g);
-                    $why = $b ? (!empty($b['calendar']) ? 'Kalender belegt' : 'abgemeldet') : 'anderer Dienst zur selben Zeit';
+                    $why = $b ? ($b['cast'] ?? (!empty($b['calendar']) ? 'Kalender belegt' : 'abgemeldet')) : 'anderer Dienst zur selben Zeit';
                     if (count($group) > 1) {
                         $why .= ' (' . date('d.m.', $g['start']) . ')';
                     }

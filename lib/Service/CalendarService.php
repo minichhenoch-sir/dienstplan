@@ -37,6 +37,7 @@ class CalendarService {
         private Store $store,
         private IFactory $l10nFactory,
         private LoggerInterface $logger,
+        private CastService $cast,
     ) {
     }
 
@@ -236,7 +237,7 @@ class CalendarService {
         }
     }
 
-    private function ics(string $uid, int $start, int $end, string $summary, string $description, bool $cancelled = false, bool $allDay = false): string {
+    private function ics(string $uid, int $start, int $end, string $summary, string $description, bool $allDay = false): string {
         $vcal = new VCalendar(['PRODID' => '-//Dienstplan//Nextcloud//DE']);
         $ev = $vcal->add('VEVENT', [
             'UID' => $uid,
@@ -254,9 +255,6 @@ class CalendarService {
         } else {
             $ev->add('DTSTART', new \DateTime('@' . $start));
             $ev->add('DTEND', new \DateTime('@' . $end));
-        }
-        if ($cancelled) {
-            $ev->add('STATUS', 'CANCELLED');
         }
         return $vcal->serialize();
     }
@@ -299,16 +297,16 @@ class CalendarService {
 
     /**
      * Verknüpfte Einträge (in der Kalender-App angelegt) statt eigener Einträge der App schreiben:
-     * gleicher Inhalt, aber unter Adresse und UID des Original-Eintrags. Fehlt der Termin, wird der Eintrag entfernt.
+     * gleicher Inhalt, aber unter Adresse und UID des Original-Eintrags. Fehlt der Termin oder ist er abgesagt, wird der Eintrag entfernt.
      * @param callable $stdUri Termin => Adresse des eigenen Eintrags in diesem Kalender
      */
     private function applyLinks(int $calId, array $want, callable $stdUri, array $eventsById): array {
         foreach ($this->store->links($calId) as $l) {
             $std = $stdUri($l['eventId']);
             $ev = $eventsById[$l['eventId']] ?? null;
-            if (!$ev) {
-                if (!$this->store->event($l['eventId'])) {
-                    // Termin im Dienstplan gelöscht → Eintrag im Kalender auch
+            if (!$ev || $ev['cancelled']) {
+                if ($ev || !$this->store->event($l['eventId'])) {
+                    // Termin im Dienstplan gelöscht oder abgesagt → Eintrag im Kalender auch weg
                     $this->deleteObject($calId, $l['uri']);
                     $this->store->deleteLink($l['id']);
                 }
@@ -319,7 +317,7 @@ class CalendarService {
                 unset($want[$std]);
             } else {
                 // (noch) nichts freigegeben: Titel, Zeit und Notiz bleiben im Kalender stehen
-                $ics = $this->ics($l['uid'], $ev['start'], $ev['end'], $ev['title'], (string)($ev['note'] ?? ''), $ev['cancelled'], $ev['allweek']);
+                $ics = $this->ics($l['uid'], $ev['start'], $ev['end'], $ev['title'], (string)($ev['note'] ?? ''), $ev['allweek']);
             }
             try {
                 $vc = Reader::read($ics);
@@ -344,7 +342,15 @@ class CalendarService {
         $team = [];
         $allOwner = $this->settings->sharedAllOwner();
         $all = []; // gemeinsamer Kalender: ein Eintrag je Termin mit allen Diensten
+        $casts = $this->cast->forEvents(array_column($events, 'id'));
         foreach ($events as $ev) {
+            if ($ev['cancelled']) {
+                continue; // abgesagt: steht nur noch im Dienstplan, nicht mehr im Kalender
+            }
+            $serving = $this->cast->line($casts[$ev['id']] ?? []);
+            if ($serving !== '') {
+                $ev['note'] = $serving . ($ev['note'] ? "\n" . $ev['note'] : '');
+            }
             if ($allOwner !== '') {
                 $lines = [];
                 foreach ($ev['svc'] as $sid => $published) {
@@ -363,7 +369,7 @@ class CalendarService {
                 if ($lines) {
                     $k = self::UID_PREFIX . 'alle-' . $ev['id'];
                     $all[$k . '.ics'] = $this->ics($k, $ev['start'], $ev['end'], $ev['title'],
-                        implode("\n", $lines) . ($ev['note'] ? "\n" . $ev['note'] : ''), $ev['cancelled'], $ev['allweek']);
+                        implode("\n", $lines) . ($ev['note'] ? "\n" . $ev['note'] : ''), $ev['allweek']);
                 }
             }
             foreach ($ev['svc'] as $sid => $published) {
@@ -374,19 +380,17 @@ class CalendarService {
                 $a = $assign[$ev['id']][$sid] ?? [];
                 $key = self::UID_PREFIX . $ev['id'] . '-' . $sid;
                 $posName = fn ($p) => $svc['positions'][$p - 1] ?? ('Platz ' . $p);
-                if (!$ev['cancelled']) {
-                    foreach ($a as $pos => $u) {
-                        $others = [];
-                        foreach ($a as $op => $ou) {
-                            if ($op !== $pos) {
-                                $others[] = $name($ou) . (count($svc['positions']) > 1 ? ' (' . $posName($op) . ')' : '');
-                            }
+                foreach ($a as $pos => $u) {
+                    $others = [];
+                    foreach ($a as $op => $ou) {
+                        if ($op !== $pos) {
+                            $others[] = $name($ou) . (count($svc['positions']) > 1 ? ' (' . $posName($op) . ')' : '');
                         }
-                        $desc = 'Dienst: ' . $this->teams->slotLabel($sid, $pos) . ($others ? "\nMit: " . implode(', ', $others) : '')
-                            . ($ev['note'] ? "\n" . $ev['note'] : '');
-                        $perUser[$u][$key . '.ics'] = $this->ics($key . '-' . $u, $ev['start'], $ev['end'],
-                            $this->teams->slotLabel($sid, $pos) . ': ' . $ev['title'], $desc, false, $ev['allweek']);
                     }
+                    $desc = 'Dienst: ' . $this->teams->slotLabel($sid, $pos) . ($others ? "\nMit: " . implode(', ', $others) : '')
+                        . ($ev['note'] ? "\n" . $ev['note'] : '');
+                    $perUser[$u][$key . '.ics'] = $this->ics($key . '-' . $u, $ev['start'], $ev['end'],
+                        $this->teams->slotLabel($sid, $pos) . ': ' . $ev['title'], $desc, $ev['allweek']);
                 }
                 if ($svc['sharedOwner'] !== '') {
                     $lines = [];
@@ -395,7 +399,7 @@ class CalendarService {
                     }
                     $short = implode(' / ', array_map($name, array_values($a)));
                     $team[$sid][$key . '.ics'] = $this->ics($key, $ev['start'], $ev['end'],
-                        $ev['title'] . ($short !== '' ? ' – ' . $short : ''), implode("\n", $lines) . ($ev['note'] ? "\n" . $ev['note'] : ''), $ev['cancelled'], $ev['allweek']);
+                        $ev['title'] . ($short !== '' ? ' – ' . $short : ''), implode("\n", $lines) . ($ev['note'] ? "\n" . $ev['note'] : ''), $ev['allweek']);
                 }
             }
         }

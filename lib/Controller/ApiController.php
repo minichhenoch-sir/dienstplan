@@ -7,6 +7,8 @@ use OCA\Dienstplan\AppInfo\Application;
 use OCA\Dienstplan\Db\Store;
 use OCA\Dienstplan\Service\AccessService;
 use OCA\Dienstplan\Service\CalendarService;
+use OCA\Dienstplan\Service\CastService;
+use OCA\Dienstplan\Service\ChangeService;
 use OCA\Dienstplan\Service\HolidayService;
 use OCA\Dienstplan\Service\NotifyService;
 use OCA\Dienstplan\Service\PlanService;
@@ -43,6 +45,9 @@ class ApiController extends Controller {
         private AccessService $access,
         private PushService $push,
         private \OCP\IURLGenerator $url,
+        private CastService $cast,
+        private ChangeService $changes,
+        private \OCP\IConfig $config,
     ) {
         parent::__construct(Application::APP_ID, $request);
         // Nextcloud-Konto oder Dienstplan-Zugang (Person ohne Konto)
@@ -174,6 +179,22 @@ class ApiController extends Controller {
             'accessUrl' => $this->url->linkToRouteAbsolute(Application::APP_ID . '.page.app'),
             'push' => ['available' => PushService::available(), 'key' => PushService::available() ? $this->push->publicKey() : ''],
         ];
+        $manager = $this->anyManager();
+        $editable = $this->cast->editable($this->uid);
+        $data['castGroups'] = array_values(array_map(fn ($g) => $lead ? $g : ['id' => $g['id'], 'name' => $g['name'], 'color' => $g['color'], 'leaders' => $manager || $editable === null || in_array($g['id'], $editable, true) ? $g['leaders'] : []], $this->cast->groups()));
+        // Wer darf eintragen, wer dient? 'all' = alle Gruppen, 'own' = nur die eigenen
+        $data['castEdit'] = ['mode' => $editable === null ? 'all' : ($editable ? 'own' : ''), 'groups' => $editable ?? []];
+        if ($lead) {
+            $data['castEditors'] = $this->settings->castEditors();
+            foreach ($data['castEditors']['people'] as $u) {
+                $data['people'][$u] ??= $this->settings->displayName($u);
+            }
+        }
+        foreach ($data['castGroups'] as $g) {
+            foreach (array_merge($g['leaders'], $g['members'] ?? []) as $u) {
+                $data['people'][$u] ??= $this->settings->displayName($u);
+            }
+        }
         if ($lead) {
             $data['groups'] = $this->settings->groupList();
         }
@@ -209,6 +230,11 @@ class ApiController extends Controller {
                     $names[$u] ??= $this->settings->displayName($u);
                 }
             }
+            foreach ($e['cast'] as $c) {
+                foreach ($c['uids'] as $u) {
+                    $names[$u] ??= $this->settings->displayName($u);
+                }
+            }
         }
         $state['people'] = $names;
         $managed = $this->teams->managedServices($this->uid);
@@ -222,6 +248,8 @@ class ApiController extends Controller {
             'notify' => $this->notify->prefs($this->uid),
             'stats' => $managed ? $this->plan->stats($from->modify('-11 months')->getTimestamp(), $to->getTimestamp(), $managed) : (object)[],
             'series' => $this->store->series(),
+            // Änderungen, von denen die Eingeteilten noch nichts wissen (nur für Verantwortliche)
+            'pending' => $managed ? $this->changes->pending($this->uid) : [],
             'holidays' => $this->holidays->forUser($this->uid, (int)date('Y') - 1, (int)date('Y') + 2),
             'holidayPrefs' => $this->holidays->prefs($this->uid),
             'saved' => time(),
@@ -641,7 +669,11 @@ class ApiController extends Controller {
             // geänderte Reihe: noch nicht freigegebene künftige Termine neu erzeugen lassen
             $this->store->deleteOpenSeriesEvents($id, time());
         }
+        $before = $id ? $this->store->oneSeries($id) : null;
         $this->store->saveSeries($id, $d);
+        if ($before) {
+            $this->plan->moveKeptEvents($before, $this->store->oneSeries($id));
+        }
         // Termine gleich für die nächsten 6 Monate anlegen (als Entwurf, ohne Einteilung) – so sind sie sofort im Kalender
         $tz = $this->settings->timezone();
         $this->plan->generateSeries((new \DateTimeImmutable('today', $tz))->format('Y-m-d'), (new \DateTimeImmutable('today', $tz))->modify('+6 months')->format('Y-m-d'));
@@ -649,12 +681,13 @@ class ApiController extends Controller {
         return new JSONResponse(['series' => $this->store->series()]);
     }
 
+    /** Reihe löschen; $all: auch schon freigegebene künftige Termine */
     #[NoAdminRequired]
-    public function deleteSeries(int $id): JSONResponse {
+    public function deleteSeries(int $id, bool $all = false): JSONResponse {
         if (!$this->lead()) {
             return $this->forbidden('Termine löschen nur Gesamtverantwortliche.');
         }
-        $this->store->deleteOpenSeriesEvents($id, time());
+        $this->store->deleteOpenSeriesEvents($id, time(), true, $all);
         $this->store->deleteSeries($id);
         $this->sync();
         return new JSONResponse(['series' => $this->store->series()]);
@@ -736,7 +769,7 @@ class ApiController extends Controller {
             return new JSONResponse(['error' => 'Termin nicht gefunden.'], Http::STATUS_NOT_FOUND);
         }
         // Termin einer Reihe: „dieser und alle folgenden“ bzw. „alle“
-        $scope = in_array($b['scope'] ?? 'one', ['one', 'following', 'all'], true) ? (string)$b['scope'] : 'one';
+        $scope = in_array($b['scope'] ?? '', ['following', 'all'], true) ? (string)$b['scope'] : 'one';
         if ($before && $before['series'] && $scope !== 'one' && !isset($data['cancelled'])) {
             return $this->saveSeriesEvents($before, $data, $services, $scope);
         }
@@ -744,13 +777,11 @@ class ApiController extends Controller {
         if ($services !== null) {
             $this->store->setEventServices($id, $services);
         }
+        if (!empty($data['cancelled'])) {
+            $this->store->voidSwaps($id, $this->uid); // offene Tauschanfragen sind damit hinfällig
+        }
+        $this->changes->settle($this->uid, [$id]);
         $this->sync();
-        if ($before && isset($data['cancelled']) && (bool)$data['cancelled'] !== $before['cancelled']) {
-            $this->notify->eventCancelled($this->store->event($id), (bool)$data['cancelled']);
-        }
-        if ($before && isset($data['start_ts']) && $data['start_ts'] !== $before['start']) {
-            $this->notify->eventMoved($this->store->event($id), $before['start']);
-        }
         return new JSONResponse(['id' => $id]);
     }
 
@@ -823,7 +854,6 @@ class ApiController extends Controller {
             if ($e['id'] === $before['id'] && isset($data['note'])) {
                 $upd['note'] = $data['note'];
             }
-            $oldStart = $e['start'];
             if ($timed) {
                 $day = $local($e['start'])->modify(($dayDelta >= 0 ? '+' : '') . $dayDelta . ' days')->format('Y-m-d');
                 $st = new \DateTimeImmutable("$day $newStart", $tz);
@@ -838,9 +868,6 @@ class ApiController extends Controller {
             $this->store->saveEvent($e['id'], $upd);
             if ($services !== null && $services) {
                 $this->store->setEventServices($e['id'], $services);
-            }
-            if ($timed && $upd['start_ts'] !== $oldStart) {
-                $this->notify->eventMoved($this->store->event($e['id']), $oldStart);
             }
             $count++;
         }
@@ -872,8 +899,7 @@ class ApiController extends Controller {
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $a, $this->uid);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $b, $this->uid);
         }
-        $this->notify->assignmentChanged($ev, $serviceId, $a, $ua, $ub, $this->uid);
-        $this->notify->assignmentChanged($ev, $serviceId, $b, $ub, $ua, $this->uid);
+        $this->changes->settle($this->uid, [$eventId]);
         if (!empty($ev['svc'][$serviceId])) {
             $this->sync();
         }
@@ -885,14 +911,12 @@ class ApiController extends Controller {
         if (!$this->lead()) {
             return $this->forbidden('Termine löschen nur Gesamtverantwortliche.');
         }
-        $ev = $this->store->event($id);
-        if ($ev && $ev['series'] !== null) {
-            // Serientermin nicht löschen (würde neu erzeugt), sondern absagen
-            $this->store->saveEvent($id, ['cancelled' => 1]);
-        } else {
-            $this->store->deleteEvent($id);
+        if ($ev = $this->store->event($id)) {
+            // Termin einer Reihe: als gelöscht merken, sonst entsteht er beim nächsten Ergänzen der Reihe neu
+            $this->store->deleteEvent($id, $ev['series'] !== null && $this->store->oneSeries($ev['series']) !== null);
+            $this->changes->settle($this->uid, [$id]);
+            $this->sync();
         }
-        $this->sync();
         return new JSONResponse(['ok' => true]);
     }
 
@@ -909,13 +933,12 @@ class ApiController extends Controller {
         if ($uid !== '' && !$this->teams->isMember($uid, $serviceId)) {
             return $this->bad('Diese Person gehört nicht zum Dienst „' . $svc['name'] . '“.');
         }
-        $old = $this->store->slot($eventId, $serviceId, $position);
         // Wochendienst: nur dieser Termin – außer ausdrücklich „für alle Termine dieser Woche“
         foreach ($week ? $this->plan->weekGroup($ev, $serviceId) : [$ev] as $g) {
             $this->store->setAssignment($g['id'], $serviceId, $position, $uid === '' ? null : $uid, true);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $position, $this->uid);
         }
-        $this->notify->assignmentChanged($ev, $serviceId, $position, $old, $uid === '' ? null : $uid, $this->uid);
+        $this->changes->settle($this->uid, [$eventId]);
         if (!empty($ev['svc'][$serviceId])) {
             $this->sync();
         }
@@ -933,6 +956,185 @@ class ApiController extends Controller {
             // Wochendienst: wie viele Termine hat diese Woche (für „für alle Termine dieser Woche“)
             'weekCount' => $ev ? count($this->plan->weekGroup($ev, $serviceId)) : 1,
         ]);
+    }
+
+    // ------------------------------------------------------------ Wer dient?
+
+    /** @return string[] bekannte Personen aus einer Liste */
+    private function peopleList($list): array {
+        return array_values(array_unique(array_filter(is_array($list) ? $list : [], fn ($u) => is_string($u) && $this->settings->personExists($u))));
+    }
+
+    /** Gruppe (Chor, Kinderchor, Posaunen …) anlegen oder ändern – Gesamtverantwortliche. */
+    #[NoAdminRequired]
+    public function saveGroup(): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        $b = $this->body();
+        $id = (int)($b['id'] ?? 0) ?: null;
+        if ($id && !isset($this->cast->groups()[$id])) {
+            return new JSONResponse(['error' => 'Gruppe nicht gefunden.'], Http::STATUS_NOT_FOUND);
+        }
+        $name = mb_substr(trim((string)($b['name'] ?? '')), 0, 100);
+        if ($name === '') {
+            return $this->bad('Bitte einen Namen angeben.');
+        }
+        $gid = (string)($b['gid'] ?? '');
+        $id = $this->store->saveGroup($id, ['name' => $name, 'color' => self::color($b['color'] ?? null),
+            'leaders' => $this->peopleList($b['leaders'] ?? []), 'members' => $this->peopleList($b['members'] ?? []),
+            'gid' => $gid !== '' && in_array($gid, array_column($this->settings->groupList(), 'id'), true) ? $gid : null,
+            'freeMembers' => self::bool($b['freeMembers'] ?? false)]);
+        $this->cast->reset();
+        $this->sync();
+        return new JSONResponse(['id' => $id]);
+    }
+
+    #[NoAdminRequired]
+    public function deleteGroup(int $id): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        $this->store->deleteGroup($id);
+        $this->cast->reset();
+        $this->sync();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /**
+     * Wer dient an diesem Termin? groups: [{id, uids}] (uids leer = alle Dirigenten der Gruppe), people: einzelne Personen.
+     * Antwort: wer dadurch doppelt eingeteilt ist.
+     */
+    #[NoAdminRequired]
+    #[PublicPage]
+    public function saveCast(int $eventId, array $groups = [], array $people = []): JSONResponse {
+        if ($g = $this->guest()) {
+            return $g;
+        }
+        $editable = $this->cast->editable($this->uid);
+        if ($editable === []) {
+            return $this->forbidden('Du darfst nicht eintragen, wer dient.');
+        }
+        if (!$this->store->event($eventId)) {
+            return new JSONResponse(['error' => 'Termin nicht gefunden.'], Http::STATUS_NOT_FOUND);
+        }
+        $known = $this->cast->groups();
+        $entries = [];
+        if ($editable !== null) {
+            // Dirigenten ändern nur ihre eigenen Gruppen – alles andere bleibt, wie es ist
+            foreach ($this->store->casts([$eventId])[$eventId] ?? [] as $c) {
+                if (!in_array($c['group'], $editable, true)) {
+                    $entries[$c['group']] = $c['uids'];
+                }
+            }
+        }
+        foreach ($groups as $g) {
+            $gid = (int)($g['id'] ?? 0);
+            if (isset($known[$gid]) && ($editable === null || in_array($gid, $editable, true))) {
+                $uids = $this->peopleList($g['uids'] ?? []);
+                $entries[$gid] = $editable === null ? $uids : array_values(array_intersect($uids, $known[$gid]['leaders']));
+            }
+        }
+        if ($editable === null && ($p = $this->peopleList($people))) {
+            $entries[0] = $p;
+        }
+        $this->store->setCast($eventId, $entries);
+        $this->sync();
+        $conflicts = $this->castConflicts($eventId);
+        $this->reportConflicts($eventId, $conflicts);
+        // Entwürfe anderer Dienste nicht verraten
+        $svc = $this->store->event($eventId)['svc'];
+        return new JSONResponse(['ok' => true, 'conflicts' => array_values(array_filter($conflicts, fn ($c) => !empty($svc[$c['service']]) || $this->canService($c['service'])))]);
+    }
+
+    /** Trägt jemand ein, der den betroffenen Dienst nicht verantwortet: dessen Verantwortliche erfahren es (ohne Mail, ohne Wiederholung). */
+    private function reportConflicts(int $eventId, array $conflicts): void {
+        $this->notify->dismiss('cast', (string)$eventId);
+        $ev = $this->store->event($eventId);
+        $to = [];
+        foreach ($conflicts as $c) {
+            if (!$this->canService($c['service'])) {
+                foreach ($this->teams->notifyManagers($c['service']) as $m) {
+                    $to[$m][] = $c['name'] . ' (' . $c['label'] . ') ' . $c['why'];
+                }
+            }
+        }
+        foreach ($to as $m => $lines) {
+            $this->notify->send((string)$m, 'cast', 'Ersatz nötig: ' . $ev['title'] . ', ' . $this->notify->when($ev['start']), implode("\n", $lines), 'cast', (string)$eventId, false);
+        }
+    }
+
+    /** Einstellen, wer eintragen darf, wer dient – Gesamtverantwortliche. */
+    #[NoAdminRequired]
+    public function saveCastEditors(bool $managers = false, bool $leaders = false, array $people = []): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        $this->settings->setCastEditors($managers, $leaders, $this->peopleList($people));
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Eingeteilte, die an diesem Termin schon anderweitig dienen. */
+    private function castConflicts(int $eventId): array {
+        $ev = $this->store->event($eventId);
+        if (!$ev || $ev['cancelled'] || $ev['allweek'] || $ev['end'] < time()) {
+            return [];
+        }
+        $freed = $this->cast->freed([$eventId])[$eventId] ?? [];
+        $out = [];
+        foreach ($this->store->assignments([$eventId])[$eventId] ?? [] as $sid => $a) {
+            foreach ($a as $pos => $u) {
+                if (isset($freed[$u]) && array_key_exists($sid, $ev['svc'])) {
+                    $out[] = ['service' => $sid, 'position' => $pos, 'uid' => $u, 'name' => $this->settings->displayName($u), 'label' => $this->teams->slotLabel($sid, $pos), 'why' => $freed[$u]];
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** Doppelt Eingeteilte durch die am besten passende freie Person ersetzen. Passt niemand, bleibt der Platz, wie er ist. */
+    #[NoAdminRequired]
+    public function fixCast(int $eventId): JSONResponse {
+        if (!$this->anyManager()) {
+            return $this->forbidden('Nur Verantwortliche.');
+        }
+        $done = [];
+        $open = [];
+        foreach ($this->castConflicts($eventId) as $c) {
+            if (!$this->canService($c['service'])) {
+                continue; // Dienste anderer Verantwortlicher
+            }
+            $new = null;
+            foreach ($this->plan->candidates($eventId, $c['service'], $c['position']) as $k) {
+                if ($k['available'] && !$k['violations'] && $k['uid'] !== $c['uid']) {
+                    $new = $k;
+                    break;
+                }
+            }
+            if (!$new) {
+                $open[] = $c;
+                continue;
+            }
+            $this->store->setAssignment($eventId, $c['service'], $c['position'], $new['uid']);
+            $this->swaps->slotChangedByManager($eventId, $c['service'], $c['position'], $this->uid);
+            $done[] = ['label' => $c['label'], 'old' => $c['name'], 'new' => $new['name']];
+        }
+        if ($done) {
+            $this->changes->settle($this->uid, [$eventId]);
+            $this->sync();
+        }
+        return new JSONResponse(['replaced' => $done, 'open' => $open]);
+    }
+
+    // ------------------------------------------------------------ Änderungen mitteilen
+
+    /** Offene Änderungen verschicken (send) oder ohne Nachricht erledigen – für die eigenen Dienste, wahlweise nur für einzelne Personen. */
+    #[NoAdminRequired]
+    public function flushChanges(bool $send = true, ?array $uids = null, string $message = ''): JSONResponse {
+        if (!$this->anyManager()) {
+            return $this->forbidden();
+        }
+        return new JSONResponse(['people' => $this->changes->flush($this->uid, $send, $uids, null, mb_substr(trim($message), 0, 500))]);
     }
 
     // ------------------------------------------------------------ Abwesenheiten
@@ -1033,7 +1235,7 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
-    public function publish(string $from, string $to, array $services = [], array $events = []): JSONResponse {
+    public function publish(string $from, string $to, array $services = [], array $events = [], bool $notify = false): JSONResponse {
         $sids = $this->planServices($services);
         if (!$sids) {
             return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
@@ -1043,8 +1245,8 @@ class ApiController extends Controller {
         }
         $done = $this->plan->publish($r[0], $r[1], $sids, $events ? array_map('intval', $events) : null);
         $this->sync();
-        $this->notify->published($done);
-        return new JSONResponse(['published' => count($done), 'parts' => array_sum(array_map('count', $done))]);
+        $told = $notify && $done ? $this->changes->flush($this->uid, true, null, array_keys($done)) : 0;
+        return new JSONResponse(['published' => count($done), 'parts' => array_sum(array_map('count', $done)), 'told' => $told]);
     }
 
     #[NoAdminRequired]
@@ -1234,7 +1436,43 @@ class ApiController extends Controller {
         }
         $this->notify->send($this->uid, 'test', 'Testnachricht: Benachrichtigungen funktionieren.', 'Diese Nachricht wurde im Dienstplan ausgelöst.', 'test', (string)time(), false);
         $mail = $this->notify->mail($this->uid, 'Testnachricht: E-Mails funktionieren.', 'Diese Nachricht wurde im Dienstplan ausgelöst.');
-        return new JSONResponse(['notification' => true, 'mail' => $mail, 'email' => $this->notify->prefs($this->uid)['email']]);
+        return new JSONResponse(['notification' => true, 'mail' => $mail, 'email' => $this->notify->prefs($this->uid)['email']]
+            + ($this->settings->isAdmin($this->uid) ? ['check' => $this->mailCheck()] : []));
+    }
+
+    /**
+     * Warum landen Mails im Spam? Prüft die DNS-Einträge der Absender-Domain (SPF, DMARC). DKIM lässt sich ohne
+     * den Namen des Schlüssels nicht nachsehen. @return array{from:string,host:string,hint:?string,free:bool,spf:?bool,dmarc:?bool}
+     */
+    private function mailCheck(): array {
+        $domain = (string)$this->config->getSystemValue('mail_domain', '') ?: (string)parse_url($this->url->getAbsoluteURL('/'), PHP_URL_HOST);
+        $from = $this->config->getSystemValue('mail_from_address', 'no-reply') . '@' . $domain;
+        // Gegenprobe: Ist die Domain überhaupt auflösbar? Sonst hieße „kein Eintrag gefunden“ fälschlich „fehlt“.
+        $known = (bool)@dns_get_record(implode('.', array_slice(explode('.', $domain), -2)), DNS_NS);
+        $has = function (string $host, string $start) use ($known): ?bool {
+            if (!$known) {
+                return null;
+            }
+            $r = @dns_get_record($host, DNS_TXT);
+            return $r === false ? null : (bool)array_filter($r, fn ($x) => stripos((string)($x['txt'] ?? ''), $start) === 0);
+        };
+        // Absender und Postausgang müssen zusammenpassen: Bei gmail.com, ik.me usw. dürfen nur deren eigene Server mit dieser
+        // Adresse senden, und angemeldet sein muss genau dieses Konto.
+        $hint = null;
+        $mode = (string)$this->config->getSystemValue('mail_smtpmode', 'smtp');
+        $host = strtolower((string)$this->config->getSystemValue('mail_smtphost', ''));
+        $login = (string)$this->config->getSystemValue('mail_smtpname', '');
+        $own = ['gmail.com' => ['gmail.com', 'google.com', 'googlemail.com'], 'googlemail.com' => ['gmail.com', 'google.com', 'googlemail.com'], 'ik.me' => ['infomaniak.com', 'infomaniak.ch', 'ik.me'],
+            'gmx.de' => ['gmx.net', 'gmx.de'], 'gmx.net' => ['gmx.net', 'gmx.de'], 'web.de' => ['web.de'], 't-online.de' => ['t-online.de'], 'outlook.com' => ['outlook.com', 'office365.com'], 'icloud.com' => ['me.com', 'icloud.com']][strtolower($domain)] ?? null;
+        if ($own && ($mode !== 'smtp' || !array_filter($own, fn ($d) => $host === $d || str_ends_with($host, '.' . $d)))) {
+            $hint = 'server';
+        } elseif (str_contains($login, '@') && strcasecmp($login, $from) !== 0) {
+            $hint = 'login';
+        }
+        // DMARC gilt auch, wenn der Eintrag nur an der Hauptdomain steht
+        $main = implode('.', array_slice(explode('.', $domain), -2));
+        $dmarc = $has('_dmarc.' . $domain, 'v=DMARC1');
+        return ['from' => $from, 'host' => $mode === 'smtp' ? $host : $mode, 'hint' => $hint, 'free' => $own !== null, 'spf' => $has($domain, 'v=spf1'), 'dmarc' => $dmarc || $main === $domain ? $dmarc : $has('_dmarc.' . $main, 'v=DMARC1')];
     }
 
     // ------------------------------------------------------------ Tauschen / Abgeben

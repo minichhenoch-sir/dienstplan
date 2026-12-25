@@ -5,6 +5,7 @@ namespace OCA\Dienstplan\Controller;
 
 use OCA\Dienstplan\AppInfo\Application;
 use OCA\Dienstplan\Service\AccessService;
+use OCA\Dienstplan\Service\CastService;
 use OCA\Dienstplan\Service\HolidayService;
 use OCA\Dienstplan\Service\IconService;
 use OCA\Dienstplan\Service\PlanService;
@@ -43,6 +44,7 @@ class PageController extends Controller {
         private IconService $icons,
         private HolidayService $holidays,
         private AccessService $access,
+        private CastService $cast,
     ) {
         parent::__construct(Application::APP_ID, $request);
     }
@@ -335,7 +337,7 @@ class PageController extends Controller {
                 'timeFull' => $week ? 'ganze Woche' : $s->format('H:i') . '–' . $en->format('H:i'),
                 'title' => $e['title'],
                 'hol' => $week ? null : ($feiMap[$s->format('Y-m-d')] ?? null),
-                'note' => $e['note'],
+                'note' => implode(' · ', array_filter([$this->cast->line($e['cast'] ?? []), $e['note']])),
                 'cancelled' => $e['cancelled'],
                 'svc' => $byService,
             ];

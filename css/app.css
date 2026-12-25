@@ -942,3 +942,48 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 #dienstplan .dp-access a:not(.dp-btn) { color: var(--dp-accent); }
 
 #dienstplan textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
+
+/* ---------- 1.3.0: Änderungen mitteilen, Wer dient?, aufgeräumte Dialoge ---------- */
+#dienstplan {
+	.dp-pending { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; padding: 10px 14px; border-radius: var(--dp-radius);
+		background: color-mix(in srgb, var(--dp-accent) 12%, var(--dp-bg)); border: 1px solid color-mix(in srgb, var(--dp-accent) 40%, var(--dp-bg)); font-size: 14px; }
+	.dp-pending.is-urgent { background: color-mix(in srgb, var(--dp-open) 18%, var(--dp-bg)); border-color: var(--dp-open); }
+	.dp-pending .dp-grow { flex: 1 1 0; min-width: 0; }
+	.dp-pending .dp-btn { flex: none; }
+	.dp-pendlist label { display: flex; align-items: flex-start; gap: 10px; width: 100%; cursor: pointer; }
+	.dp-pendlist input { margin-top: 4px; flex: none; }
+	.dp-pendlist summary { font-size: 13px; color: var(--dp-muted); cursor: pointer; }
+
+	.dp-cast { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 4px; }
+	.dp-ev-links { margin-left: auto; display: inline-flex; gap: 14px; }
+	.dp-ev-links .dp-link { margin: 0; }
+	.dp-chipbtn.is-on { border-color: var(--dp-svc, var(--dp-accent)); background: color-mix(in srgb, var(--dp-svc, var(--dp-accent)) 16%, var(--dp-bg)); font-weight: 650; }
+	.dp-chipbtn:disabled { opacity: .6; cursor: default; }
+	.dp-addperson { border-style: dashed; color: var(--dp-muted); }
+	.dp-chip-x2 { border: 0; background: none; color: inherit; font: inherit; font-size: 12px; padding: 4px; margin: -4px -6px -4px 0; cursor: pointer; }
+	.dp-castpick .dp-chips { margin: 0; }
+	.dp-castlead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; }
+	.dp-castlead .dp-seg { margin: 0; }
+	.dp-list li.dp-castrow { align-items: flex-start; flex-wrap: nowrap; }
+	.dp-castwhen { flex: 0 0 8.5em; font-variant-numeric: tabular-nums; padding-top: 6px; }
+	.dp-castwarn { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; padding: 8px 10px; border-radius: 10px; font-size: 13px;
+		background: color-mix(in srgb, var(--dp-open) 16%, var(--dp-bg)); }
+	.dp-castwarn .dp-grow { flex: 1 1 14em; }
+	.dp-casttitles { margin-bottom: 4px; }
+
+	.dp-more-opts { margin: 10px 0; }
+	.dp-more-opts > summary { cursor: pointer; font-weight: 600; font-size: 13.5px; color: var(--dp-muted); padding: 6px 0; }
+	.dp-ev.is-cancelled { padding-top: 8px; padding-bottom: 8px; }
+	.dp-offbtns { margin-top: 2px; }
+	.dp-offtoggle { display: block; margin: 4px 0 0 auto; font-size: 13px; }
+	.dp-moremenu .dp-big b { font-size: 16px; }
+	[hidden] { display: none !important; }
+}
+@media (max-width: 760px) {
+	#dienstplan .dp-filter-hint { display: none; }
+	#dienstplan .dp-pending { flex-wrap: wrap; }
+	#dienstplan .dp-pending .dp-grow { flex-basis: 100%; }
+	#dienstplan .dp-list li.dp-castrow { flex-direction: column; gap: 4px; }
+	#dienstplan .dp-castwhen { flex-basis: auto; padding-top: 0; }
+	#dienstplan .dp-list li.dp-castrow > .dp-grow { flex: none; width: 100%; }
+}

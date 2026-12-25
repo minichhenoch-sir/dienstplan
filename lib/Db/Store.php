@@ -488,6 +488,7 @@ class Store {
         $qb->select('*')->from('dp_events')
             ->where($qb->expr()->gte('start_ts', $qb->createNamedParameter($from, IQueryBuilder::PARAM_INT)))
             ->andWhere($qb->expr()->lt('start_ts', $qb->createNamedParameter($to, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('removed', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)))
             ->orderBy('start_ts');
         $res = $qb->executeQuery();
         $rows = array_map([$this, 'eventRow'], $res->fetchAll());
@@ -509,7 +510,7 @@ class Store {
     }
 
     public function event(int $id): ?array {
-        $rows = $this->all('dp_events', ['id' => $id]);
+        $rows = $this->all('dp_events', ['id' => $id, 'removed' => 0]);
         if (!$rows) {
             return null;
         }
@@ -558,14 +559,18 @@ class Store {
         $qb->executeStatement();
     }
 
-    public function eventExists(int $seriesId, int $start): bool {
+    /**
+     * Gibt es an diesem Tag schon einen Termin der Reihe? Auch abgesagte und gelöschte zählen – sonst entstünden sie
+     * nach einer Änderung der Reihe neu. Verglichen wird der Tag, nicht die Uhrzeit (die Reihe kann eine neue Zeit haben).
+     */
+    public function eventExists(int $seriesId, int $dayStart, int $dayEnd): bool {
         $qb = $this->db->getQueryBuilder();
         $qb->select('id')->from('dp_events')
             ->where($qb->expr()->eq('series_id', $qb->createNamedParameter($seriesId, IQueryBuilder::PARAM_INT)))
             // ursprünglicher Platz in der Reihe (verschobene Termine), sonst der Beginn
             ->andWhere($qb->expr()->orX(
-                $qb->expr()->eq('series_ts', $qb->createNamedParameter($start, IQueryBuilder::PARAM_INT)),
-                $qb->expr()->andX($qb->expr()->isNull('series_ts'), $qb->expr()->eq('start_ts', $qb->createNamedParameter($start, IQueryBuilder::PARAM_INT)))
+                $qb->expr()->andX($qb->expr()->gte('series_ts', $qb->createNamedParameter($dayStart, IQueryBuilder::PARAM_INT)), $qb->expr()->lt('series_ts', $qb->createNamedParameter($dayEnd, IQueryBuilder::PARAM_INT))),
+                $qb->expr()->andX($qb->expr()->isNull('series_ts'), $qb->expr()->gte('start_ts', $qb->createNamedParameter($dayStart, IQueryBuilder::PARAM_INT)), $qb->expr()->lt('start_ts', $qb->createNamedParameter($dayEnd, IQueryBuilder::PARAM_INT)))
             ));
         $res = $qb->executeQuery();
         $found = $res->fetchOne() !== false;
@@ -581,19 +586,25 @@ class Store {
         return $this->insert('dp_events', $d + ['cancelled' => 0]);
     }
 
-    public function deleteEvent(int $id): void {
-        $this->deleteWhere('dp_assign', ['event_id' => $id]);
-        $this->deleteWhere('dp_event_svc', ['event_id' => $id]);
-        $this->deleteWhere('dp_events', ['id' => $id]);
+    /** @param bool $keepMark Termin einer bestehenden Reihe: als gelöscht merken, damit er nicht neu entsteht */
+    public function deleteEvent(int $id, bool $keepMark = false): void {
+        foreach (['dp_assign', 'dp_event_svc', 'dp_cast', 'dp_swaps'] as $t) {
+            $this->deleteWhere($t, ['event_id' => $id]);
+        }
+        if ($keepMark) {
+            $this->update('dp_events', $id, ['removed' => 1, 'cancelled' => 1]);
+        } else {
+            $this->deleteWhere('dp_events', ['id' => $id]);
+        }
     }
 
-    /** Künftige Termine einer Reihe entfernen, von denen noch kein Teil freigegeben ist. */
-    /** Termine einer Reihe ab $fromTs (Beginn), mit 'svc' */
-    public function seriesEvents(int $seriesId, int $fromTs): array {
+    /** Termine einer Reihe ab $fromTs (Beginn), mit 'svc'. @param bool $removed auch als gelöscht gemerkte */
+    public function seriesEvents(int $seriesId, int $fromTs, bool $removed = false): array {
         $qb = $this->db->getQueryBuilder();
         $qb->select('*')->from('dp_events')
             ->where($qb->expr()->eq('series_id', $qb->createNamedParameter($seriesId, IQueryBuilder::PARAM_INT)))
             ->andWhere($qb->expr()->gte('start_ts', $qb->createNamedParameter($fromTs, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->lte('removed', $qb->createNamedParameter($removed ? 1 : 0, IQueryBuilder::PARAM_INT)))
             ->orderBy('start_ts');
         $res = $qb->executeQuery();
         $rows = array_map([$this, 'eventRow'], $res->fetchAll());
@@ -614,17 +625,24 @@ class Store {
         return null;
     }
 
-    public function deleteOpenSeriesEvents(int $seriesId, int $fromTs): void {
+    /**
+     * Künftige Termine einer Reihe entfernen, von denen noch kein Teil freigegeben ist.
+     * Abgesagte und gelöschte bleiben gemerkt, solange es die Reihe gibt.
+     * @param bool $seriesGone die Reihe wird gelöscht: auch abgesagte und gemerkte entfernen
+     * @param bool $published auch schon freigegebene entfernen
+     */
+    public function deleteOpenSeriesEvents(int $seriesId, int $fromTs, bool $seriesGone = false, bool $published = false): void {
         $qb = $this->db->getQueryBuilder();
-        $qb->select('id')->from('dp_events')
+        $qb->select('id', 'cancelled')->from('dp_events')
             ->where($qb->expr()->eq('series_id', $qb->createNamedParameter($seriesId, IQueryBuilder::PARAM_INT)))
             ->andWhere($qb->expr()->gte('start_ts', $qb->createNamedParameter($fromTs, IQueryBuilder::PARAM_INT)));
         $res = $qb->executeQuery();
-        $ids = array_map('intval', $res->fetchAll(\PDO::FETCH_COLUMN));
+        $rows = $res->fetchAll();
         $res->closeCursor();
-        $svc = $this->eventServices($ids);
-        foreach ($ids as $id) {
-            if (!in_array(true, $svc[$id] ?? [], true)) {
+        $svc = $this->eventServices(array_map(fn ($r) => (int)$r['id'], $rows));
+        foreach ($rows as $r) {
+            $id = (int)$r['id'];
+            if ((int)$r['cancelled'] === 1 ? $seriesGone : ($published || !in_array(true, $svc[$id] ?? [], true))) {
                 $this->deleteEvent($id);
             }
         }
@@ -700,6 +718,83 @@ class Store {
         $this->deleteWhere('dp_assign', ['event_id' => $eventId, 'service_id' => $serviceId]);
     }
 
+    // ---- Wer dient? ----
+    /** @return array<int,array{id:int,name:string,color:?string,leaders:string[],members:string[],gid:?string,freeMembers:bool}> */
+    public function castGroups(): array {
+        $rows = $this->all('dp_groups');
+        usort($rows, fn ($a, $b) => (int)$a['sort'] <=> (int)$b['sort'] ?: strnatcasecmp($a['name'], $b['name']));
+        $out = [];
+        foreach ($rows as $r) {
+            $out[(int)$r['id']] = ['id' => (int)$r['id'], 'name' => $r['name'], 'color' => $r['color'] ?: null,
+                'leaders' => array_values(array_filter(self::json($r['leaders']), 'is_string')), 'members' => array_values(array_filter(self::json($r['members']), 'is_string')),
+                'gid' => $r['gid'] ?: null, 'freeMembers' => (int)$r['free_members'] === 1];
+        }
+        return $out;
+    }
+
+    public function saveGroup(?int $id, array $d): int {
+        $data = ['name' => $d['name'], 'color' => $d['color'], 'leaders' => json_encode(array_values($d['leaders'])), 'members' => json_encode(array_values($d['members'])),
+            'gid' => $d['gid'], 'free_members' => $d['freeMembers'] ? 1 : 0];
+        if ($id) {
+            $this->update('dp_groups', $id, $data);
+            return $id;
+        }
+        return $this->insert('dp_groups', $data + ['sort' => count($this->all('dp_groups'))]);
+    }
+
+    public function deleteGroup(int $id): void {
+        $this->deleteWhere('dp_cast', ['group_id' => $id]);
+        $this->deleteWhere('dp_groups', ['id' => $id]);
+    }
+
+    /** @return array<int,array<int,array{group:int,uids:string[]}>> event_id => Einträge */
+    public function casts(array $eventIds): array {
+        $out = [];
+        foreach (array_chunk(array_values(array_unique($eventIds)), 500) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $res = $qb->select('*')->from('dp_cast')
+                ->where($qb->expr()->in('event_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))->executeQuery();
+            while ($r = $res->fetch()) {
+                $out[(int)$r['event_id']][] = ['group' => (int)$r['group_id'], 'uids' => array_values(array_filter(self::json($r['uids']), 'is_string'))];
+            }
+            $res->closeCursor();
+        }
+        return $out;
+    }
+
+    /** @param array<int,string[]> $entries group_id (0 = einzelne Personen) => Personen (leer = alle Dirigenten der Gruppe) */
+    public function setCast(int $eventId, array $entries): void {
+        $this->deleteWhere('dp_cast', ['event_id' => $eventId]);
+        foreach ($entries as $gid => $uids) {
+            $this->insert('dp_cast', ['event_id' => $eventId, 'group_id' => (int)$gid, 'uids' => $uids ? json_encode(array_values($uids)) : null]);
+        }
+    }
+
+    // ---- Was die Personen über ihre Dienste wissen ----
+    public function told(int $now): array {
+        $qb = $this->db->getQueryBuilder();
+        $res = $qb->select('*')->from('dp_told')->where($qb->expr()->gt('end_ts', $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT)))->executeQuery();
+        $rows = $res->fetchAll();
+        $res->closeCursor();
+        return array_map(fn ($r) => ['uid' => (string)$r['uid'], 'event' => (int)$r['event_id'], 'sid' => (int)$r['service_id'], 'pos' => (int)$r['position'],
+            'start' => (int)$r['start_ts'], 'end' => (int)$r['end_ts'], 'allweek' => (int)$r['allweek'] === 1, 'title' => (string)$r['title'], 'label' => (string)$r['label'],
+            'gone' => (int)$r['gone'] === 1], $rows);
+    }
+
+    /** @param array $rows heutige Einteilungen der Person; $gone: zuletzt mitgeteilte Absage (für „Findet doch statt“) */
+    public function setTold(string $uid, int $eventId, int $sid, array $rows, ?array $gone): void {
+        $this->deleteWhere('dp_told', ['uid' => $uid, 'event_id' => $eventId, 'service_id' => $sid]);
+        foreach ($gone ? [$gone] : $rows as $r) {
+            $this->insert('dp_told', ['uid' => $uid, 'event_id' => $eventId, 'service_id' => $sid, 'position' => $r['pos'], 'start_ts' => $r['start'], 'end_ts' => $r['end'],
+                'allweek' => $r['allweek'] ? 1 : 0, 'title' => $r['title'], 'label' => $r['label'], 'gone' => $gone ? 1 : 0]);
+        }
+    }
+
+    public function cleanTold(int $before): void {
+        $qb = $this->db->getQueryBuilder();
+        $qb->delete('dp_told')->where($qb->expr()->lt('end_ts', $qb->createNamedParameter($before, IQueryBuilder::PARAM_INT)))->executeStatement();
+    }
+
     // ---- Abwesenheiten ----
     public function absences(?string $uid = null): array {
         $rows = $uid === null ? $this->all('dp_absence', [], 'from_date') : $this->all('dp_absence', ['uid' => $uid], 'from_date');
@@ -772,6 +867,15 @@ class Store {
 
     public function closeSwap(int $id, string $status, string $by): void {
         $this->update('dp_swaps', $id, ['status' => $status, 'decided' => time(), 'decided_by' => $by]);
+    }
+
+    /** Offene Anfragen zu einem abgesagten Termin schließen */
+    public function voidSwaps(int $eventId, string $by): void {
+        foreach ($this->all('dp_swaps', ['status' => 'open']) as $r) {
+            if ((int)$r['event_id'] === $eventId || (int)($r['other_event_id'] ?? 0) === $eventId) {
+                $this->closeSwap((int)$r['id'], 'void', $by);
+            }
+        }
     }
 
     /** Offene Anfragen zu einem Platz (z. B. wenn ein Verantwortlicher umbesetzt). */

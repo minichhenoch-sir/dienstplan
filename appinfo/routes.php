@@ -48,6 +48,13 @@ return [
         ['name' => 'api#swapSlots', 'url' => '/api/assign/swap', 'verb' => 'POST'],
         ['name' => 'api#candidates', 'url' => '/api/candidates', 'verb' => 'GET'],
 
+        ['name' => 'api#saveGroup', 'url' => '/api/groups', 'verb' => 'POST'],
+        ['name' => 'api#deleteGroup', 'url' => '/api/groups/{id}', 'verb' => 'DELETE'],
+        ['name' => 'api#saveCast', 'url' => '/api/cast', 'verb' => 'POST'],
+        ['name' => 'api#saveCastEditors', 'url' => '/api/cast/editors', 'verb' => 'POST'],
+        ['name' => 'api#fixCast', 'url' => '/api/cast/fix', 'verb' => 'POST'],
+        ['name' => 'api#flushChanges', 'url' => '/api/changes', 'verb' => 'POST'],
+
         ['name' => 'api#absences', 'url' => '/api/absences', 'verb' => 'GET'],
         ['name' => 'api#saveAbsence', 'url' => '/api/absences', 'verb' => 'POST'],
         ['name' => 'api#deleteAbsence', 'url' => '/api/absences/{id}', 'verb' => 'DELETE'],

@@ -14,13 +14,14 @@ class PlanService {
         private Settings $settings,
         private TeamService $teams,
         private CalendarService $calendar,
+        private CastService $cast,
     ) {
     }
 
     /** Abwesenheiten + Kalender-Belegung für einen Zeitraum. */
     public function availability(array $uids, int $from, int $to): Availability {
         $busy = $this->calendar->busy($uids, $from - 86400, $to + 86400);
-        return new Availability($this->store->absences(), $this->settings->timezone(), $busy);
+        return new Availability($this->store->absences(), $this->settings->timezone(), $busy, $this->cast->busy($from - 86400, $to + 86400));
     }
 
     /** Kalender aller Personen und die Teamkalender abgleichen. */
@@ -78,7 +79,7 @@ class PlanService {
                         $en = $en->modify('+1 day');
                     }
                 }
-                if (!$this->store->eventExists($s['id'], $st->getTimestamp())) {
+                if (!$this->store->eventExists($s['id'], $day->setTime(0, 0)->getTimestamp(), $day->setTime(0, 0)->modify('+1 day')->getTimestamp())) {
                     $id = $this->store->saveEvent(null, [
                         'series_id' => $s['id'], 'title' => $s['title'],
                         'start_ts' => $st->getTimestamp(), 'end_ts' => $en->getTimestamp(),
@@ -91,6 +92,35 @@ class PlanService {
             }
         }
         return $created;
+    }
+
+    /**
+     * Geänderte Reihe: schon freigegebene und abgesagte künftige Termine bleiben erhalten, ziehen aber mit um
+     * (neuer Wochentag in derselben Woche, neue Uhrzeit, neuer Titel). Einzeln verschobene Termine bleiben, wo sie sind.
+     */
+    public function moveKeptEvents(array $old, array $new): void {
+        if ($old['kind'] !== $new['kind']) {
+            return;
+        }
+        $tz = $this->settings->timezone();
+        $timed = $new['kind'] !== 'week' && ($old['start'] !== $new['start'] || $old['end'] !== $new['end'] || $old['weekday'] !== $new['weekday']);
+        if ($old['weekday'] !== $new['weekday'] && ($old['nth'] !== 0 || $new['nth'] !== 0)) {
+            $timed = false; // „jeden 1. Sonntag“ → „jeden 1. Samstag“: keine eindeutige Zuordnung
+        }
+        foreach ($this->store->seriesEvents($old['id'], time(), true) as $e) {
+            $upd = $e['title'] === $old['title'] && $new['title'] !== $old['title'] ? ['title' => $new['title']] : [];
+            if ($timed && ($e['seriesTs'] === null || $e['seriesTs'] === $e['start'])) {
+                $day = (new \DateTimeImmutable('@' . $e['start']))->setTimezone($tz);
+                $day = $day->modify(($new['weekday'] - (int)$day->format('N')) . ' days')->format('Y-m-d');
+                $st = new \DateTimeImmutable($day . ' ' . $new['start'], $tz);
+                $en = new \DateTimeImmutable($day . ' ' . $new['end'], $tz);
+                $en = $en <= $st ? $en->modify('+1 day') : $en;
+                $upd += ['start_ts' => $st->getTimestamp(), 'end_ts' => $en->getTimestamp(), 'series_ts' => $st->getTimestamp()];
+            }
+            if ($upd) {
+                $this->store->saveEvent($e['id'], $upd);
+            }
+        }
     }
 
     /** Kalenderwoche (ISO) eines Zeitpunkts, z. B. „2026-46“. */
@@ -142,7 +172,9 @@ class PlanService {
         $events = $this->store->eventsOverlapping($from, $to);
         $assign = $this->store->assignments(array_column($events, 'id'));
         $manualAll = $this->store->manualSlots(array_column($events, 'id'));
+        $casts = $this->cast->forEvents(array_column($events, 'id'));
         $lead = $this->settings->isLead($uid);
+        $castEditor = $this->cast->editable($uid) !== [];
         $managed = array_flip($this->teams->managedServices($uid));
         $everyone = array_keys($this->teams->everyone());
         $avail = $managed ? $this->availability($everyone, $from, $to) : null;
@@ -176,9 +208,9 @@ class PlanService {
                             $w[] = $name($u) . ' gehört nicht (mehr) zu diesem Dienst.';
                         }
                         if ($b = $avail->blockingFor($u, $ev)) {
-                            $w[] = !empty($b['calendar'])
+                            $w[] = isset($b['cast']) ? $name($u) . ' ' . $b['cast'] . ' – bitte ersetzen.' : (!empty($b['calendar'])
                                 ? $name($u) . ' hat laut Kalender zu dieser Zeit einen anderen Termin.'
-                                : $name($u) . ' hat sich abgemeldet' . ($b['note'] ? ' (' . $b['note'] . ')' : '') . '.';
+                                : $name($u) . ' hat sich abgemeldet' . ($b['note'] ? ' (' . $b['note'] . ')' : '') . '.');
                         }
                     }
                     foreach ($a as $pos => $u) {
@@ -218,11 +250,16 @@ class PlanService {
                     + ($canManage ? ['manual' => (object)($manualAll[$ev['id']][$sid] ?? [])] : []);
             }
             if (!$parts && !($lead && !$ev['svc'])) {
-                continue;
+                if (!$castEditor || $ev['cancelled'] || $ev['allweek']) {
+                    continue;
+                }
+                // noch nicht freigegeben: nur zum Eintragen, wer dient (ohne Einteilung)
+                $ev['castOnly'] = true;
             }
             usort($parts, fn ($x, $y) => array_search($x['service'], array_keys($this->teams->services()), true) <=> array_search($y['service'], array_keys($this->teams->services()), true));
             unset($ev['svc']);
             $ev['parts'] = $parts;
+            $ev['cast'] = $casts[$ev['id']] ?? [];
             $out[] = $ev;
         }
         return $out;

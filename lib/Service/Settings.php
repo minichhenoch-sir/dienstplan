@@ -96,6 +96,20 @@ class Settings {
         $this->appConfig->setValueString(self::APP, 'cal_import', in_array($mode, ['create', 'draft', 'publish'], true) ? $mode : 'create');
     }
 
+    /**
+     * Wer darf (neben den Gesamtverantwortlichen) eintragen, wer dient?
+     * managers: Verantwortliche der Dienste (alle Gruppen) · leaders: Dirigenten (nur ihre eigenen Gruppen) · people: einzelne Personen (alle Gruppen)
+     * @return array{managers:bool,leaders:bool,people:string[]}
+     */
+    public function castEditors(): array {
+        $v = json_decode($this->appConfig->getValueString(self::APP, 'cast_editors', '{}'), true) ?: [];
+        return ['managers' => !empty($v['managers']), 'leaders' => !empty($v['leaders']), 'people' => array_values(array_filter((array)($v['people'] ?? []), 'is_string'))];
+    }
+
+    public function setCastEditors(bool $managers, bool $leaders, array $people): void {
+        $this->appConfig->setValueString(self::APP, 'cast_editors', json_encode(['managers' => $managers, 'leaders' => $leaders, 'people' => array_values($people)]));
+    }
+
     /** Gemeinsamer Kalender aller Dienste (ein Eintrag je Termin): Besitzer ('' = aus) und Freigaben */
     public function sharedAllOwner(): string {
         return $this->appConfig->getValueString(self::APP, 'shared_all_owner', '');

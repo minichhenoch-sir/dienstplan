@@ -11,7 +11,8 @@ class Availability {
     /**
      * @param array<string,array<int,array{0:int,1:int}>> $busy belegte Zeiten aus dem Kalender
      */
-    public function __construct(array $absences, private \DateTimeZone $tz, private array $busy = []) {
+    /** @param array<string,array<int,array{0:int,1:int,2:string}>> $cast Zeiten, in denen die Person anderweitig dient („Wer dient?“) */
+    public function __construct(array $absences, private \DateTimeZone $tz, private array $busy = [], private array $cast = []) {
         foreach ($absences as $a) {
             $this->byUid[$a['uid']][] = $a;
         }
@@ -19,6 +20,11 @@ class Availability {
 
     /** Liefert die Abwesenheit, die den Termin blockiert, oder null. */
     public function blocking(string $uid, int $start, int $end): ?array {
+        foreach ($this->cast[$uid] ?? [] as [$s, $e, $why]) {
+            if ($s < $end && $e > $start) {
+                return ['cast' => $why, 'note' => $why];
+            }
+        }
         foreach ($this->byUid[$uid] ?? [] as $a) {
             if (self::blocks($a, $start, $end, $this->tz)) {
                 return $a;

@@ -248,6 +248,8 @@ class NotifyService {
             $msg = $this->mailer->createMessage();
             $msg->setTo([$to => $this->settings->displayName($uid)]);
             $msg->useTemplate($tpl);
+            // als automatische Nachricht kennzeichnen (keine Abwesenheitsantworten, bessere Einstufung beim Empfänger)
+            $msg->setAutoSubmitted(\OCP\Mail\Headers\AutoSubmitted::VALUE_AUTO_GENERATED);
             return !$this->mailer->send($msg); // Rückgabe: fehlgeschlagene Empfänger
         } catch (\Throwable $e) {
             $this->logger->warning('E-Mail an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
@@ -288,73 +290,9 @@ class NotifyService {
         return 'Woche Mo ' . $d->format('d.m.') . ' – So ' . $d->modify('+6 days')->format('d.m.Y');
     }
 
-    /**
-     * Nach dem Freigeben: jede Person bekommt eine Übersicht ihrer neuen Dienste.
-     * @param array<int,int[]> $published event_id => service_ids
-     */
-    public function published(array $published): void {
-        if (!$published) {
-            return;
-        }
-        $per = [];
-        $assign = $this->store->assignments(array_keys($published));
-        foreach ($published as $id => $sids) {
-            $ev = $this->store->event($id);
-            if (!$ev || $ev['cancelled']) {
-                continue;
-            }
-            foreach ($sids as $sid) {
-                foreach ($assign[$id][$sid] ?? [] as $pos => $uid) {
-                    $per[$uid][] = $this->slot($ev, $sid, $pos);
-                }
-            }
-        }
-        foreach ($per as $uid => $lines) {
-            $n = count($lines);
-            $this->send($uid, 'published', 'Neuer Dienstplan: Du hast ' . $n . ' neue' . ($n === 1 ? 'n Dienst' : ' Dienste') . '.', implode("\n", $lines), 'plan', (string)time());
-        }
-    }
-
-    public function assignmentChanged(array $ev, int $sid, int $pos, ?string $old, ?string $new, string $by): void {
-        if (empty($ev['svc'][$sid]) || $ev['end'] < time() || $old === $new) {
-            return;
-        }
-        if ($old && $old !== $by) {
-            $this->send($old, 'changed', 'Du bist nicht mehr eingeteilt: ' . $this->slot($ev, $sid, $pos), 'Geändert von ' . $this->settings->displayName($by) . '.');
-        }
-        if ($new && $new !== $by) {
-            $this->send($new, 'changed', 'Neuer Dienst für dich: ' . $this->slot($ev, $sid, $pos), 'Eingeteilt von ' . $this->settings->displayName($by) . '.');
-        }
-    }
-
-    public function eventCancelled(array $ev, bool $cancelled): void {
-        if ($ev['end'] < time()) {
-            return;
-        }
-        foreach ($this->store->assignments([$ev['id']])[$ev['id']] ?? [] as $sid => $a) {
-            if (empty($ev['svc'][$sid])) {
-                continue;
-            }
-            foreach ($a as $pos => $uid) {
-                $this->send($uid, 'cancelled', ($cancelled ? 'Abgesagt: ' : 'Findet doch statt: ') . $this->slot($ev, $sid, $pos));
-            }
-        }
-    }
-
-    /** Termin verschoben (Datum/Uhrzeit): alle Eingeteilten der freigegebenen Dienste benachrichtigen */
-    public function eventMoved(array $ev, int $oldStart): void {
-        if ($ev['end'] < time() || $ev['cancelled'] || $ev['start'] === $oldStart) {
-            return;
-        }
-        $old = !empty($ev['allweek']) ? $this->week($oldStart) : $this->when($oldStart);
-        foreach ($this->store->assignments([$ev['id']])[$ev['id']] ?? [] as $sid => $a) {
-            if (empty($ev['svc'][$sid])) {
-                continue;
-            }
-            foreach ($a as $pos => $uid) {
-                $this->send($uid, 'moved', 'Verschoben: ' . $this->slot($ev, $sid, $pos), 'Vorher: ' . $old);
-            }
-        }
+    /** Kommt eine Nachricht außerhalb der Nextcloud an (Mail bzw. Push)? Personen ohne Konto und ohne Mail/Push erfahren sonst nichts. */
+    public function reachable(string $uid): bool {
+        return !Settings::isExternal($uid) || ($this->settings->email($uid) && $this->prefs($uid)['mail']) || $this->store->pushSubs($uid) !== [];
     }
 
     // ---------------------------------------------------------- Erinnerungen
@@ -373,10 +311,10 @@ class NotifyService {
     }
 
     /**
-     * Nachtruhe für SMS (21–8 Uhr): fällige SMS warten bis 8 Uhr – außer der Dienst beginnt vorher.
+     * Nachtruhe (21–8 Uhr) für SMS und für alle Erinnerungen an Wochendienste: fällige SMS warten bis 8 Uhr – außer der Dienst beginnt vorher.
      * Beispiel: Wochendienst ab Montag 0 Uhr, „1 Tag vorher“ → SMS am Sonntag um 8 Uhr statt um Mitternacht.
      */
-    private function smsQuiet(int $now, int $start): bool {
+    private function quiet(int $now, int $start): bool {
         $d = (new \DateTimeImmutable('@' . $now))->setTimezone($this->settings->timezone());
         $h = (int)$d->format('G');
         if ($h >= 8 && $h < 21) {
@@ -404,7 +342,7 @@ class NotifyService {
                     $others = array_map(fn ($u) => $this->settings->displayName($u), array_values(array_filter($a, fn ($u, $op) => $op !== $pos, ARRAY_FILTER_USE_BOTH)));
                     // SMS: eigener Zeitpunkt, höchstens eine je Dienst
                     if ($p['smsAvailable'] && $p['sms'] > 0 && $ev['start'] > $now && $ev['start'] - $p['sms'] * 60 <= $now
-                        && !$this->smsQuiet($now, $ev['start']) && ($to = $this->smsNumber($uid)) && $this->markSent("s:{$ev['id']}:$sid:$pos:$uid")) {
+                        && !$this->quiet($now, $ev['start']) && ($to = $this->smsNumber($uid)) && $this->markSent("s:{$ev['id']}:$sid:$pos:$uid")) {
                         $err = $this->sms->send($to, 'Dienstplan – Erinnerung: ' . $this->slot($ev, $sid, $pos) . ($others ? '. Mit ' . implode(', ', $others) . '.' : ''));
                         if ($err !== null) {
                             $this->logger->warning('SMS-Erinnerung an ' . $uid . ': ' . $err, ['app' => Settings::APP]);
@@ -414,8 +352,8 @@ class NotifyService {
                     }
                     // nur die kürzeste fällige Erinnerung senden, ältere fällige nicht nachholen
                     $due = array_filter($p['reminders'], fn ($m) => $ev['start'] - $m * 60 <= $now);
-                    if (!$due) {
-                        continue;
+                    if (!$due || ($ev['allweek'] && $this->quiet($now, $ev['start']))) {
+                        continue; // Wochendienst beginnt Montag 0 Uhr – nicht um Mitternacht erinnern
                     }
                     $m = min($due);
                     if (!$this->markSent("r:{$ev['id']}:$sid:$pos:$uid:$m")) {

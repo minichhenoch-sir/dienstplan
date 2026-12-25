@@ -15,8 +15,9 @@ use Sabre\VObject\Reader;
  * - neu angelegt: Termin im Dienstplan anlegen; ein Einzeltermin bleibt als Eintrag stehen und wird verknüpft,
  *   eine Serie wird in einzelne Termine (6 Monate) aufgeteilt und der Serien-Eintrag danach entfernt.
  *   Je nach Einstellung gleich einteilen (Entwurf) bzw. einteilen und freigeben.
- * - verschoben: Zeit im Dienstplan übernehmen (Eingeteilte werden informiert)
- * - gelöscht oder abgesagt: Termin im Dienstplan absagen
+ * - verschoben: Zeit im Dienstplan übernehmen
+ * - gelöscht oder abgesagt: Termin im Dienstplan absagen, der Eintrag verschwindet aus allen Kalendern
+ * Benachrichtigt werden die Eingeteilten auf Knopfdruck im Dienstplan.
  * Gilt für verknüpfte Einträge und für die Einträge, die die App selbst schreibt.
  */
 class CalendarImport {
@@ -36,6 +37,7 @@ class CalendarImport {
         private PlanService $plan,
         private CalendarService $calendar,
         private NotifyService $notify,
+        private ChangeService $changes,
         private LoggerInterface $logger,
     ) {
     }
@@ -186,7 +188,8 @@ class CalendarImport {
             return;
         }
         $mode = $this->settings->calImport();
-        $this->defer(function () use ($ids, $sid, $mode): void {
+        $owner = $app['owner'];
+        $this->defer(function () use ($ids, $sid, $mode, $owner): void {
             if ($sid && $mode !== 'create') {
                 $evs = array_filter(array_map(fn ($i) => $this->store->event($i), $ids));
                 $tz = $this->settings->timezone();
@@ -195,7 +198,8 @@ class CalendarImport {
                 $to = $day(max(array_column($evs, 'start')));
                 $this->plan->propose($from, $to, [$sid], true, false, $ids);
                 if ($mode === 'publish') {
-                    $this->notify->published($this->plan->publish($from, $to, [$sid], $ids));
+                    $this->plan->publish($from, $to, [$sid], $ids);
+                    $this->remind($owner, $ids, 'freigegeben');
                 }
             }
         });
@@ -219,7 +223,7 @@ class CalendarImport {
         }
         if (strtoupper((string)($ve->STATUS ?? '')) === 'CANCELLED') {
             if (!$ev['cancelled']) {
-                $this->cancel($ev);
+                $this->cancel($ev, $app['owner']);
             }
             return;
         }
@@ -229,12 +233,8 @@ class CalendarImport {
             return;
         }
         $this->store->saveEvent($id, ['start_ts' => $t['start'], 'end_ts' => $t['end'], 'allweek' => $t['allweek'] ? 1 : 0]);
-        $old = $ev['start'];
-        $this->defer(function () use ($id, $old): void {
-            if ($e = $this->store->event($id)) {
-                $this->notify->eventMoved($e, $old);
-            }
-        });
+        $owner = $app['owner'];
+        $this->defer(fn () => $this->remind($owner, [$id], 'verschoben'));
     }
 
     private function deleted(int $calId, array $app, array $obj): void {
@@ -248,20 +248,30 @@ class CalendarImport {
         }
         $ev = $this->store->event($id);
         if ($ev && !$ev['cancelled'] && $this->allowed($app)) {
-            $this->cancel($ev);
+            $this->cancel($ev, $app['owner']);
         } else {
             $this->defer(fn () => null);
         }
     }
 
-    private function cancel(array $ev): void {
+    private function cancel(array $ev, string $owner): void {
         $this->store->saveEvent($ev['id'], ['cancelled' => 1]);
+        $this->store->voidSwaps($ev['id'], $owner);
         $id = $ev['id'];
-        $this->defer(function () use ($id): void {
-            if ($e = $this->store->event($id)) {
-                $this->notify->eventCancelled($e, true);
-            }
-        });
+        $this->defer(fn () => $this->remind($owner, [$id], 'abgesagt'));
+    }
+
+    /**
+     * Im Kalender geändert: Die Eingeteilten erfahren es erst auf Knopfdruck im Dienstplan –
+     * daran erinnert den Besitzer eine Nextcloud-Benachrichtigung (ohne Mail).
+     */
+    private function remind(string $owner, array $ids, string $what): void {
+        $this->changes->settle($owner, $ids);
+        $n = $this->changes->count($ids);
+        if ($n) {
+            $this->notify->send($owner, 'calimport', 'Termin im Kalender ' . $what . ': ' . $n . ($n === 1 ? ' Person weiß' : ' Personen wissen') . ' noch nichts davon.',
+                'Im Dienstplan oben auf „Ansehen und senden“ tippen.', 'calimport', '0', false);
+        }
     }
 
     /** Nacharbeit vormerken; am Ende der Anfrage einmal ausführen und danach die Kalender abgleichen. */

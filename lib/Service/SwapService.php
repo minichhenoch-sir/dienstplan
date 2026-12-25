@@ -19,6 +19,8 @@ class SwapService {
         private PlanService $plan,
         private CalendarService $calendar,
         private NotifyService $notify,
+        private ChangeService $changes,
+        private CastService $cast,
     ) {
     }
 
@@ -66,6 +68,15 @@ class SwapService {
         }
     }
 
+    /** Die Beteiligten wissen durch den Tausch schon Bescheid – nicht noch einmal als Änderung melden. */
+    private function settle(array $uids, int $eventId, int $sid): void {
+        $ev = $this->store->event($eventId);
+        $ids = $ev ? array_column($this->plan->weekGroup($ev, $sid), 'id') : [$eventId];
+        foreach ($uids as $u) {
+            $this->changes->settle($u, $ids);
+        }
+    }
+
     private function problemsOne(string $uid, array $ev, int $sid, int $pos, array $ignore = []): array {
         $members = $this->teams->members($sid);
         $svc = $this->teams->service($sid);
@@ -83,9 +94,9 @@ class SwapService {
         }
         $p = [];
         $avail = new Availability($this->store->absences($uid), $this->settings->timezone(),
-            $this->calendar->busy([$uid], $ev['start'] - 3600, $ev['end'] + 3600));
+            $this->calendar->busy([$uid], $ev['start'] - 3600, $ev['end'] + 3600), $this->cast->busy($ev['start'] - 3600, $ev['end'] + 3600));
         if ($b = $avail->blockingFor($uid, $ev)) {
-            $p[] = $this->name($uid) . (!empty($b['calendar']) ? ' hat laut Kalender einen anderen Termin.' : ' ist abgemeldet' . ($b['note'] ? ' (' . $b['note'] . ')' : '') . '.');
+            $p[] = isset($b['cast']) ? $this->name($uid) . ' ' . $b['cast'] . '.' : $this->name($uid) . (!empty($b['calendar']) ? ' hat laut Kalender einen anderen Termin.' : ' ist abgemeldet' . ($b['note'] ? ' (' . $b['note'] . ')' : '') . '.');
         }
         // anderer Dienst zur selben Zeit (auch ein anderer Dienst desselben Termins)
         $near = $this->store->events($ev['start'] - 86400, $ev['end'] + 86400);
@@ -195,6 +206,9 @@ class SwapService {
             $this->setSlot($eventId, $sid, $pos, null);
             $id = $this->store->addSwap(['eventId' => $eventId, 'serviceId' => $sid, 'position' => $pos, 'from' => $from, 'to' => null,
                 'otherEventId' => null, 'otherServiceId' => null, 'otherPosition' => null, 'kind' => 'open', 'note' => $note]);
+            if ($actor === $from) {
+                $this->settle([$from], $eventId, $sid);
+            }
             $this->plan->syncCalendars();
             $text = 'Ersatz gesucht: ' . $slot;
             $long = 'Abgegeben von ' . $this->name($from) . '.' . ($note ? "\n„" . $note . '“' : '');
@@ -280,6 +294,10 @@ class SwapService {
         $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['to']);
         $this->store->closeSwap($id, 'done', $actor);
         $this->closeOthers($s['eventId'], $s['serviceId'], $s['position'], $id, $actor);
+        $this->settle([$s['from'], $s['to']], $s['eventId'], $s['serviceId']);
+        if ($s['kind'] === 'trade') {
+            $this->settle([$s['from'], $s['to']], $s['otherEventId'], $s['otherServiceId']);
+        }
         $this->plan->syncCalendars();
         $slot = $this->notify->slot($ev, $s['serviceId'], $s['position']);
         $text = $this->name($actor) . ($s['kind'] === 'trade' ? ' hat dem Tausch zugestimmt: ' : ' übernimmt: ') . $slot;
@@ -308,6 +326,7 @@ class SwapService {
         }
         $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $actor);
         $this->store->closeSwap($id, 'done', $actor);
+        $this->settle([$s['from'], $actor], $s['eventId'], $s['serviceId']);
         $this->plan->syncCalendars();
         $this->notify->dismiss('swap', (string)$id);
         $text = $this->name($actor) . ' übernimmt: ' . $this->notify->slot($ev, $s['serviceId'], $s['position']);
@@ -324,6 +343,9 @@ class SwapService {
         }
         if ($s['kind'] === 'open' && $this->assigned($s['eventId'], $s['serviceId'], $s['position']) === null) {
             $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['from']);
+            if ($actor === $s['from']) {
+                $this->settle([$actor], $s['eventId'], $s['serviceId']);
+            }
             $this->plan->syncCalendars();
         }
         $this->store->closeSwap($id, 'cancelled', $actor);
