@@ -109,7 +109,8 @@ class ChangeService {
                 $uid = $any['uid'];
                 $out[$uid]['lines'] = array_merge($out[$uid]['lines'] ?? [], $lines);
                 $out[$uid]['keys'][$k] = ['uid' => $uid, 'event' => $eid, 'sid' => $sid, 'rows' => array_values($c),
-                    'gone' => !$c && in_array('cancelled', array_column($lines, 0), true) ? reset($t) : null];
+                    'gone' => !$c && in_array('cancelled', array_column($lines, 0), true) ? reset($t) : null,
+                    'before' => array_values($t), 'beforeGone' => $t ? null : ($gone[$k] ?? null)];
             }
         }
         foreach ($out as &$o) {
@@ -146,10 +147,13 @@ class ChangeService {
     /**
      * Offene Änderungen verschicken – eine Nachricht je Person – oder ohne Nachricht als erledigt merken.
      * @param string[]|null $uids nur diese Personen
-     * @return int Anzahl Personen
+     * Schlägt die E-Mail fehl, steht die Person in „failed“. Hat sie kein Konto und kein Push (hat also gar nichts erfahren),
+     * bleibt ihre Änderung offen.
+     * @return array{people:int,failed:string[]}
      */
-    public function flush(string $actor, bool $send, ?array $uids = null, ?array $eventIds = null, string $message = ''): int {
+    public function flush(string $actor, bool $send, ?array $uids = null, ?array $eventIds = null, string $message = ''): array {
         $n = 0;
+        $failed = [];
         foreach ($this->diff($this->scope($actor), $eventIds) as $uid => $d) {
             $uid = (string)$uid;
             if ($uids !== null && !in_array($uid, $uids, true)) {
@@ -174,9 +178,17 @@ class ChangeService {
             if ($message !== '') {
                 array_unshift($texts, $this->settings->displayName($actor) . ': ' . $message);
             }
-            $this->notify->send($uid, 'changed', $head, implode("\n", $texts), 'plan', (string)time());
+            if ($this->notify->send($uid, 'changed', $head, implode("\n", $texts), 'plan', (string)time()) === false) {
+                $failed[] = $this->settings->displayName($uid);
+                if (Settings::isExternal($uid) && !$this->store->pushSubs($uid)) {
+                    $n--;
+                    foreach ($d['keys'] as $k) {
+                        $this->store->setTold($k['uid'], $k['event'], $k['sid'], $k['before'], $k['beforeGone']);
+                    }
+                }
+            }
         }
-        return $n;
+        return ['people' => $n, 'failed' => $failed];
     }
 
     /** Diese Person weiß schon Bescheid (selbst geändert, getauscht, übernommen). */

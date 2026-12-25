@@ -869,10 +869,11 @@ class Store {
         $this->update('dp_swaps', $id, ['status' => $status, 'decided' => time(), 'decided_by' => $by]);
     }
 
-    /** Offene Anfragen zu einem abgesagten Termin schließen */
-    public function voidSwaps(int $eventId, string $by): void {
+    /** Offene Anfragen zu einem Termin schließen (abgesagt oder neu eingeteilt). @param int|null $sid nur zu diesem Dienst */
+    public function voidSwaps(int $eventId, string $by, ?int $sid = null): void {
         foreach ($this->all('dp_swaps', ['status' => 'open']) as $r) {
-            if ((int)$r['event_id'] === $eventId || (int)($r['other_event_id'] ?? 0) === $eventId) {
+            if (((int)$r['event_id'] === $eventId && ($sid === null || (int)$r['service_id'] === $sid))
+                || ((int)($r['other_event_id'] ?? 0) === $eventId && ($sid === null || (int)$r['other_service_id'] === $sid))) {
                 $this->closeSwap((int)$r['id'], 'void', $by);
             }
         }

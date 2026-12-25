@@ -346,6 +346,7 @@ class PlanService {
                 }
                 if (isset($planSet[$sid]) && $published && $includePublished && $ev['start'] > $now) {
                     $this->store->setPublished($ev['id'], $sid, false);
+                    $this->store->voidSwaps($ev['id'], '', $sid); // Plätze werden neu vergeben: „Ersatz gesucht“ und Tauschanfragen sind hinfällig
                     $published = false;
                     $unpublished++;
                 }

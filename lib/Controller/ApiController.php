@@ -1136,7 +1136,7 @@ class ApiController extends Controller {
         if (!$this->anyManager()) {
             return $this->forbidden();
         }
-        return new JSONResponse(['people' => $this->changes->flush($this->uid, $send, $uids, null, mb_substr(trim($message), 0, 500))]);
+        return new JSONResponse($this->changes->flush($this->uid, $send, $uids, null, mb_substr(trim($message), 0, 500)));
     }
 
     // ------------------------------------------------------------ Abwesenheiten
@@ -1281,8 +1281,8 @@ class ApiController extends Controller {
         }
         $done = $this->plan->publish($r[0], $r[1], $sids, $events ? array_map('intval', $events) : null);
         $this->sync();
-        $told = $notify && $done ? $this->changes->flush($this->uid, true, null, array_keys($done)) : 0;
-        return new JSONResponse(['published' => count($done), 'parts' => array_sum(array_map('count', $done)), 'told' => $told]);
+        $told = $notify && $done ? $this->changes->flush($this->uid, true, null, array_keys($done)) : ['people' => 0, 'failed' => []];
+        return new JSONResponse(['published' => count($done), 'parts' => array_sum(array_map('count', $done)), 'told' => $told['people'], 'failed' => $told['failed']]);
     }
 
     #[NoAdminRequired]

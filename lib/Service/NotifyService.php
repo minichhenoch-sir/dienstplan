@@ -189,8 +189,10 @@ class NotifyService {
 
     /**
      * @param string $object Kennung für spätere Aufräumarbeiten (z. B. "swap")
+     * @return bool|null true = E-Mail verschickt, false = E-Mail fehlgeschlagen, null = keine E-Mail gewünscht oder keine Adresse
      */
-    public function send(string $uid, string $subject, string $text, string $long = '', string $object = 'plan', string $objectId = '0', bool $mail = true): void {
+    public function send(string $uid, string $subject, string $text, string $long = '', string $object = 'plan', string $objectId = '0', bool $mail = true): ?bool {
+        $wantMail = $mail && $this->prefs($uid)['mail'] && $this->settings->email($uid);
         // Push an alle Geräte, auf denen die Person es eingeschaltet hat
         try {
             $this->push->send($uid, 'Dienstplan', $text . ($long !== '' ? "\n" . mb_substr($long, 0, 300) : ''), $object . ':' . $objectId);
@@ -199,13 +201,10 @@ class NotifyService {
         }
         if (Settings::isExternal($uid)) {
             // Person ohne Konto: keine Nextcloud-Benachrichtigung, Mail (wenn Adresse hinterlegt und gewünscht)
-            if ($mail && $this->prefs($uid)['mail']) {
-                $this->mail($uid, $text, $long);
-            }
-            return;
+            return $wantMail ? $this->mail($uid, $text, $long) : null;
         }
         if ($uid === '' || !$this->users->userExists($uid)) {
-            return;
+            return null;
         }
         try {
             $n = $this->notifications->createNotification();
@@ -219,9 +218,7 @@ class NotifyService {
         } catch (\Throwable $e) {
             $this->logger->warning('Benachrichtigung an ' . $uid . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Settings::APP]);
         }
-        if ($mail && $this->prefs($uid)['mail']) {
-            $this->mail($uid, $text, $long);
-        }
+        return $wantMail ? $this->mail($uid, $text, $long) : null;
     }
 
     public function mail(string $uid, string $text, string $long = ''): bool {
@@ -297,6 +294,11 @@ class NotifyService {
 
     // ---------------------------------------------------------- Erinnerungen
 
+    private function unmarkSent(string $key): void {
+        $qb = $this->db->getQueryBuilder();
+        $qb->delete('dp_sent')->where($qb->expr()->eq('skey', $qb->createNamedParameter($key)))->executeStatement();
+    }
+
     private function markSent(string $key): bool {
         try {
             $qb = $this->db->getQueryBuilder();
@@ -362,8 +364,13 @@ class NotifyService {
                     foreach ($due as $d) {
                         $this->markSent("r:{$ev['id']}:$sid:$pos:$uid:$d");
                     }
-                    $this->send($uid, 'reminder', 'Erinnerung: ' . $this->slot($ev, $sid, $pos),
+                    $mailed = $this->send($uid, 'reminder', 'Erinnerung: ' . $this->slot($ev, $sid, $pos),
                         $others ? 'Mit ' . implode(', ', $others) . '.' : '', 'reminder', $ev['id'] . ':' . $sid . ':' . $pos);
+                    if ($mailed === false && Settings::isExternal($uid) && !$this->store->pushSubs($uid)) {
+                        // ohne Konto ist die Mail der einzige Weg: beim nächsten Lauf noch einmal versuchen
+                        $this->unmarkSent("r:{$ev['id']}:$sid:$pos:$uid:$m");
+                        continue;
+                    }
                     $count++;
                 }
             }

@@ -1,5 +1,9 @@
 # Änderungen
 
+## 1.5.1 – 2026-12-25
+- **Behoben: Fehlgeschlagene E-Mails blieben unbemerkt.** Nach „Senden“ bzw. „Freigeben und benachrichtigen“ nennt die App jetzt, bei wem die E-Mail nicht verschickt werden konnte. Hat die Person kein Nextcloud-Konto und kein Push (hat also gar nichts erfahren), bleibt ihre Änderung in der Leiste offen, und Erinnerungen werden erneut versucht.
+- **Behoben:** Wurde ein abgegebener Dienst mit „Alles neu einteilen“ neu vergeben, stand er weiter als „Ersatz gesucht“ da.
+
 ## 1.5.0 – 2026-12-25
 - **Abmeldung trotz Einteilung:** Trägt jemand „kann nicht“ für eine Zeit ein, in der er schon eingeteilt ist, bekommen die Verantwortlichen dieses Dienstes sofort eine Nachricht (Nextcloud, E-Mail und Push nach ihren Einstellungen) – eine je Abmeldung, mit allen betroffenen Diensten. Bisher stand nur eine Warnung an der Karte.
 

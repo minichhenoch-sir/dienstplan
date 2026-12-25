@@ -680,7 +680,8 @@
 	// ------------------------------------------------------------ Änderungen mitteilen
 	/** Freigeben: gleich benachrichtigen oder nicht. → 'send' | 'quiet' | '' */
 	const askPublish = (text) => choose('Plan freigeben', text, [['send', 'Freigeben und benachrichtigen', 'is-primary'], ['quiet', 'Nur freigeben – später benachrichtigen'], ['', 'Abbrechen', 'is-ghost']])
-	const publishedMsg = (r) => (!r.parts ? 'Es gab nichts freizugeben' : `${r.parts} Einteilung(en) freigegeben` + (r.told ? ` – ${r.told} Person(en) benachrichtigt` : ''))
+	const publishedMsg = (r) => (!r.parts ? 'Es gab nichts freizugeben' : `${r.parts} Einteilung(en) freigegeben` + (r.told ? ` – ${r.told} Person(en) benachrichtigt` : '') + mailFailed(r))
+	const mailFailed = (r) => ((r.failed || []).length ? `. ⚠ E-Mail fehlgeschlagen bei: ${r.failed.join(', ')} – Mailserver prüfen.` : '')
 	const pendingList = () => (B && B.pending) || []
 	const peopleCount = (n) => (n === 1 ? '1 Person' : n + ' Personen')
 
@@ -706,7 +707,7 @@
 			if (!uids.length) { toast('Bitte mindestens eine Person wählen.', true); return }
 			if (!send && !await ask('Nicht benachrichtigen?', `${peopleCount(uids.length)} ${uids.length === 1 ? 'bekommt' : 'bekommen'} keine Nachricht über diese Änderungen. Im Plan stehen sie trotzdem.`, 'Ohne Nachricht erledigen', true)) { pendingSheet(); return }
 			const r = await act(() => api('POST', '/changes', { send, uids, message: msg.value }))
-			if (r) { closeSheet(); toast(send ? `${peopleCount(r.people)} benachrichtigt` : 'Erledigt – niemand wurde benachrichtigt') }
+			if (r) { closeSheet(); toast(send ? `${peopleCount(r.people)} benachrichtigt` + mailFailed(r) : 'Erledigt – niemand wurde benachrichtigt', !!(r.failed || []).length) }
 		}
 		const go = btn('', () => run(true), 'is-primary')
 		const label = () => { go.textContent = `Senden an ${peopleCount(chosen().length)}` }
@@ -1135,7 +1136,7 @@
 						const how = await askPublish(`„${e.title}“ (${fmtWhen(e)}) freigeben?`)
 						if (!how) return
 						const r = await act(() => api('POST', '/plan/publish', { from: iso, to: iso, services: drafts.map((p) => p.service), events: [e.id], notify: how === 'send' }))
-						if (r) toast(publishedMsg(r))
+						if (r) toast(publishedMsg(r), !!(r.failed || []).length)
 						if (r) { ui.draft = null; renderDraftBar() }
 					}, 'is-small is-primary'))))
 		// nach dem Anlegen bzw. „Zeigen“: Termin im Kalender sichtbar machen (oberhalb der Leiste)
@@ -2108,7 +2109,7 @@
 					const how = await askPublish(`„${names(s)}“ vom ${fmtIso(from.value)} bis ${fmtIso(to.value)} freigeben? Danach sehen alle den Plan.`)
 					if (!how) return
 					const r = await act(() => api('POST', '/plan/publish', { from: from.value, to: to.value, services: s, notify: how === 'send' }))
-					if (r) toast(publishedMsg(r))
+					if (r) toast(publishedMsg(r), !!(r.failed || []).length)
 				}, 'is-primary'),
 				btn('🖨 Drucken / PDF', () => { const s = pick.get(); printOpen(from.value, to.value, true, s.length === 1 ? s[0] : null) }, '', { offlineOk: false }))),
 		isLead() ? h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Einzelner Termin'), btn('+ Anlegen', () => eventSheet(null), 'is-small is-primary')),
@@ -2380,7 +2381,7 @@
 						const how = await askPublish(`${drafts} Entwurfsteil(e) vom ${fmtIso(from)} bis ${fmtIso(to)} freigeben? Danach sehen alle den Plan.`)
 						if (!how) { planOverview(from, to, sids, result); return }
 						const r = await act(() => api('POST', '/plan/publish', { from, to, services: sids, notify: how === 'send' }))
-						if (r) toast(publishedMsg(r))
+						if (r) toast(publishedMsg(r), !!(r.failed || []).length)
 					}, 'is-publish') : null)
 			bodyEl.scrollTop = scroll
 		}
