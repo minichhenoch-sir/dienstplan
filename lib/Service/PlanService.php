@@ -31,6 +31,26 @@ class PlanService {
         $this->calendar->syncAll($events, $this->store->assignments(array_column($events, 'id')));
     }
 
+    /** Fällt an diesem Tag ein Termin der Reihe an? (Wochentag, Rhythmus – ohne Gültigkeitszeitraum) */
+    private function seriesHits(array $s, \DateTimeImmutable $day): bool {
+        $week = $s['kind'] === 'week';
+        // Wochen-Eintrag: beginnt immer montags, läuft bis Sonntag
+        if ((int)$day->format('N') !== ($week ? 1 : $s['weekday'])) {
+            return false;
+        }
+        if ($s['nth'] !== 0 && !$week) {
+            $n = intdiv((int)$day->format('j') - 1, 7) + 1;
+            $isLast = (int)$day->modify('+7 days')->format('n') !== (int)$day->format('n');
+            return $s['nth'] > 0 ? $n === $s['nth'] : $isLast;
+        }
+        if ($s['interval'] > 1) {
+            $anchor = (new \DateTimeImmutable($s['from'], $this->settings->timezone()))->modify('monday this week');
+            $weeks = intdiv((int)round(($day->modify('monday this week')->getTimestamp() - $anchor->getTimestamp()) / 86400), 7);
+            return $weeks % $s['interval'] === 0;
+        }
+        return true;
+    }
+
     /** Termine der regelmäßigen Termine im Zeitraum anlegen (fehlende ergänzen). */
     public function generateSeries(string $fromDate, string $toDate): int {
         $tz = $this->settings->timezone();
@@ -48,24 +68,10 @@ class PlanService {
             }
             $day = new \DateTimeImmutable($start, $tz);
             $last = new \DateTimeImmutable($end, $tz);
-            $anchor = (new \DateTimeImmutable($s['from'], $tz))->modify('monday this week');
             $week = $s['kind'] === 'week';
             for (; $day <= $last; $day = $day->modify('+1 day')) {
-                // Wochen-Eintrag: beginnt immer montags, läuft bis Sonntag
-                if ((int)$day->format('N') !== ($week ? 1 : $s['weekday'])) {
+                if (!$this->seriesHits($s, $day)) {
                     continue;
-                }
-                if ($s['nth'] !== 0 && !$week) {
-                    $n = intdiv((int)$day->format('j') - 1, 7) + 1;
-                    $isLast = (int)$day->modify('+7 days')->format('n') !== (int)$day->format('n');
-                    if (($s['nth'] > 0 && $n !== $s['nth']) || ($s['nth'] === -1 && !$isLast)) {
-                        continue;
-                    }
-                } elseif ($s['interval'] > 1) {
-                    $weeks = intdiv((int)round(($day->modify('monday this week')->getTimestamp() - $anchor->getTimestamp()) / 86400), 7);
-                    if ($weeks % $s['interval'] !== 0) {
-                        continue;
-                    }
                 }
                 if ($week) {
                     $st = $day->setTime(0, 0);
@@ -95,32 +101,50 @@ class PlanService {
     }
 
     /**
-     * Geänderte Reihe: schon freigegebene und abgesagte künftige Termine bleiben erhalten, ziehen aber mit um
+     * Geänderte Reihe: Die künftigen Termine bleiben mit Einteilung, Hinweis und „Wer dient?“ erhalten und ziehen mit um
      * (neuer Wochentag in derselben Woche, neue Uhrzeit, neuer Titel). Einzeln verschobene Termine bleiben, wo sie sind.
+     * Entwürfe, die nicht mehr in die Reihe passen (Ende, Rhythmus), fallen weg; Freigegebenes bleibt stehen.
+     * @return int freigegebene Termine, die nicht mehr in die Reihe passen
      */
-    public function moveKeptEvents(array $old, array $new): void {
-        if ($old['kind'] !== $new['kind']) {
-            return;
-        }
+    public function moveKeptEvents(array $old, array $new): int {
         $tz = $this->settings->timezone();
-        $timed = $new['kind'] !== 'week' && ($old['start'] !== $new['start'] || $old['end'] !== $new['end'] || $old['weekday'] !== $new['weekday']);
+        $kind = $old['kind'] === $new['kind'];
+        $timed = $kind && $new['kind'] !== 'week' && ($old['start'] !== $new['start'] || $old['end'] !== $new['end'] || $old['weekday'] !== $new['weekday']);
         if ($old['weekday'] !== $new['weekday'] && ($old['nth'] !== 0 || $new['nth'] !== 0)) {
             $timed = false; // „jeden 1. Sonntag“ → „jeden 1. Samstag“: keine eindeutige Zuordnung
         }
+        $svcChanged = array_diff($old['services'], $new['services']) || array_diff($new['services'], $old['services']);
+        $outside = 0;
         foreach ($this->store->seriesEvents($old['id'], time(), true) as $e) {
+            $draft = !in_array(true, $e['svc'], true);
+            $local = fn (int $ts) => (new \DateTimeImmutable('@' . $ts))->setTimezone($tz);
             $upd = $e['title'] === $old['title'] && $new['title'] !== $old['title'] ? ['title' => $new['title']] : [];
-            if ($timed && ($e['seriesTs'] === null || $e['seriesTs'] === $e['start'])) {
-                $day = (new \DateTimeImmutable('@' . $e['start']))->setTimezone($tz);
-                $day = $day->modify(($new['weekday'] - (int)$day->format('N')) . ' days')->format('Y-m-d');
-                $st = new \DateTimeImmutable($day . ' ' . $new['start'], $tz);
-                $en = new \DateTimeImmutable($day . ' ' . $new['end'], $tz);
-                $en = $en <= $st ? $en->modify('+1 day') : $en;
-                $upd += ['start_ts' => $st->getTimestamp(), 'end_ts' => $en->getTimestamp(), 'series_ts' => $st->getTimestamp()];
+            if ($e['seriesTs'] === null || $e['seriesTs'] === $e['start']) {
+                $day = $local($e['start']);
+                if ($timed) {
+                    $day = $day->modify(($new['weekday'] - (int)$day->format('N')) . ' days');
+                    $st = new \DateTimeImmutable($day->format('Y-m-d') . ' ' . $new['start'], $tz);
+                    $en = new \DateTimeImmutable($day->format('Y-m-d') . ' ' . $new['end'], $tz);
+                    $en = $en <= $st ? $en->modify('+1 day') : $en;
+                    $upd += ['start_ts' => $st->getTimestamp(), 'end_ts' => $en->getTimestamp(), 'series_ts' => $st->getTimestamp()];
+                }
+                $iso = $day->format('Y-m-d');
+                if (!$kind || !$this->seriesHits($new, $day) || $iso < $new['from'] || ($new['until'] && $iso > $new['until'])) {
+                    if ($draft && !$e['cancelled']) {
+                        $this->store->deleteEvent($e['id']);
+                        continue;
+                    }
+                    $outside += $e['cancelled'] ? 0 : 1;
+                }
             }
             if ($upd) {
                 $this->store->saveEvent($e['id'], $upd);
             }
+            if ($svcChanged && $draft && !$e['cancelled']) {
+                $this->store->setEventServices($e['id'], $new['services']);
+            }
         }
+        return $outside;
     }
 
     /** Kalenderwoche (ISO) eines Zeitpunkts, z. B. „2026-46“. */

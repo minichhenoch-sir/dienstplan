@@ -1,5 +1,10 @@
 # Änderungen
 
+## 1.4.1 – 2026-12-25
+- **Behoben: Ändern einer Reihe löschte Einträge.** Wurde ein regelmäßiger Termin unter „Termine“ geändert (auch nur die Farbe), gingen bei noch nicht freigegebenen Terminen Einteilung, Hinweis und „Wer dient?“ verloren. Jetzt bleiben sie erhalten.
+- **Behoben:** Gelöschte Termine einer Reihe entstanden neu, wenn man danach „Dieser und alle folgenden“ bzw. „Alle Termine der Reihe“ änderte.
+- Passen schon freigegebene Termine nach einer Änderung nicht mehr zur Reihe (z. B. früheres Ende), weist die App darauf hin.
+
 ## 1.4.0 – 2026-12-25
 - **Einstellbar, wer „Wer dient?“ eintragen darf** (Mehr → Wer dient? → „Wer darf das eintragen?“): neben den Gesamtverantwortlichen auf Wunsch die Dirigenten (nur für ihre eigene Gruppe), die Verantwortlichen der Dienste und einzelne Personen. Dirigenten sehen dafür auch Termine, deren Plan noch nicht freigegeben ist – ohne die Einteilung. Ist dadurch jemand doppelt eingeteilt, bekommen die Verantwortlichen des Dienstes eine Nextcloud-Benachrichtigung (ohne Mail).
 - **„Testnachricht an mich“** prüft für Admins jetzt auch, ob Absenderadresse, Postausgang und angemeldetes Konto zusammenpassen (z. B. bei gmail.com oder ik.me).

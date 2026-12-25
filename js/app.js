@@ -2444,7 +2444,7 @@
 			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
 				const r = rhythm.value
 				const res = await act(() => api('POST', '/series', { id: s ? s.id : 0, title: title.value, weekday: +wd.value, start: st.value, end: en.value, from: from.value, until: until.value || null, interval: r[0] === 'w' ? +r.slice(1) : 1, nth: r[0] === 'n' ? +r.slice(1) : 0, kind: kind.value, color: col.get(), services: pick.get() }), 'Gespeichert – Termine stehen im Kalender')
-				if (res) closeSheet()
+				if (res) { closeSheet(); if (res.outside) toast(`${res.outside} schon freigegebene(r) Termin(e) passen nicht mehr zur Reihe und bleiben stehen – bei Bedarf einzeln löschen.`, true) }
 			}, 'is-primary')))
 	}
 

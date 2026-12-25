@@ -665,20 +665,17 @@ class ApiController extends Controller {
             return $this->bad('Bitte mindestens einen Dienst wählen.');
         }
         $id = isset($b['id']) && (int)$b['id'] > 0 ? (int)$b['id'] : null;
-        if ($id) {
-            // geänderte Reihe: noch nicht freigegebene künftige Termine neu erzeugen lassen
-            $this->store->deleteOpenSeriesEvents($id, time());
-        }
         $before = $id ? $this->store->oneSeries($id) : null;
         $this->store->saveSeries($id, $d);
+        $outside = 0;
         if ($before) {
-            $this->plan->moveKeptEvents($before, $this->store->oneSeries($id));
+            $outside = $this->plan->moveKeptEvents($before, $this->store->oneSeries($id));
         }
         // Termine gleich für die nächsten 6 Monate anlegen (als Entwurf, ohne Einteilung) – so sind sie sofort im Kalender
         $tz = $this->settings->timezone();
         $this->plan->generateSeries((new \DateTimeImmutable('today', $tz))->format('Y-m-d'), (new \DateTimeImmutable('today', $tz))->modify('+6 months')->format('Y-m-d'));
         $this->sync();
-        return new JSONResponse(['series' => $this->store->series()]);
+        return new JSONResponse(['series' => $this->store->series(), 'outside' => $outside]);
     }
 
     /** Reihe löschen; $all: auch schon freigegebene künftige Termine */
@@ -843,7 +840,9 @@ class ApiController extends Controller {
             $this->store->saveSeries($series['id'], $def);
         }
         $count = 0;
-        foreach ($this->store->seriesEvents($series['id'], $fromTs) as $e) {
+        foreach ($this->store->seriesEvents($series['id'], $fromTs, true) as $e) {
+            // auch gelöschte ziehen mit um – sonst entstünden sie in der neuen Fassung der Reihe wieder
+            $gone = $this->store->event($e['id']) === null;
             $upd = ['series_id' => $targetSeries];
             if (isset($data['title']) && $data['title'] !== '') {
                 $upd['title'] = $data['title'];
@@ -866,6 +865,9 @@ class ApiController extends Controller {
                 $upd['series_ts'] = $st->getTimestamp();
             }
             $this->store->saveEvent($e['id'], $upd);
+            if ($gone) {
+                continue;
+            }
             if ($services !== null && $services) {
                 $this->store->setEventServices($e['id'], $services);
             }
