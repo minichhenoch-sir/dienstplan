@@ -18,7 +18,7 @@
 
 **Note:** the user interface is currently available in German only.]]></description>
     <description lang="de"><![CDATA[Dienstplan für beliebige Dienste und Teams (z. B. Technik, Musik, Schlüsseldienst): Dienste mit eigenen Plätzen, Leuten, Verantwortlichen und Regeln anlegen, regelmäßige und einzelne Termine planen, einen fairen Plan vorschlagen lassen, tauschen und abgeben, Kalender und Erinnerungen (auch als Push aufs Handy und auf Wunsch per SMS), Dienstplan-Zugang für Personen ohne Nextcloud-Konto – auch als installierbare App mit Offline-Ansicht.]]></description>
-    <version>1.4.1</version>
+    <version>1.5.0</version>
     <licence>AGPL-3.0-or-later</licence>
     <author>Henoch Minich</author>
     <namespace>Dienstplan</namespace>

@@ -1187,7 +1187,41 @@ class ApiController extends Controller {
             return $this->bad('Bitte beide Uhrzeiten angeben oder keine (ganzer Tag).');
         }
         $this->store->saveAbsence($d);
+        $this->reportAbsence($d);
         return $this->absences();
+    }
+
+    /**
+     * Meldet sich jemand ab, der schon (freigegeben) eingeteilt ist: die Verantwortlichen der betroffenen Dienste sofort
+     * informieren – eine Nachricht je Person, nicht an die, die es selbst eingetragen hat.
+     */
+    private function reportAbsence(array $d): void {
+        $uid = $d['uid'];
+        $now = time();
+        $events = array_filter($this->store->events($now - 8 * 86400, $now + 2 * 366 * 86400), fn ($e) => $e['end'] > $now && !$e['cancelled']);
+        $assign = $this->store->assignments(array_column($events, 'id'));
+        $to = [];
+        foreach ($events as $e) {
+            $blocked = null;
+            foreach ($assign[$e['id']] ?? [] as $sid => $a) {
+                foreach (empty($e['svc'][$sid]) ? [] : array_keys($a, $uid, true) as $pos) {
+                    $blocked ??= \OCA\Dienstplan\Service\Availability::blocks($d, $e['start'], $e['end'], $this->settings->timezone());
+                    if ($blocked) {
+                        foreach ($this->teams->notifyManagers($sid) as $m) {
+                            $to[$m][] = $this->notify->slot($e, $sid, $pos);
+                        }
+                    }
+                }
+            }
+        }
+        foreach ($to as $m => $lines) {
+            if ((string)$m === $this->uid) {
+                continue;
+            }
+            $n = count($lines);
+            $this->notify->send((string)$m, 'absence', $this->settings->displayName($uid) . ' hat sich abgemeldet, ist aber eingeteilt: ' . ($n === 1 ? $lines[0] : $n . ' Dienste'),
+                implode("\n", array_merge($n > 1 ? $lines : [], $d['note'] ? ['Notiz: ' . $d['note']] : [], ['Bitte Ersatz einteilen, falls der Dienst nicht abgegeben wird.'])), 'absence', $uid);
+        }
     }
 
     #[NoAdminRequired]

@@ -1,5 +1,8 @@
 # Änderungen
 
+## 1.5.0 – 2026-12-25
+- **Abmeldung trotz Einteilung:** Trägt jemand „kann nicht“ für eine Zeit ein, in der er schon eingeteilt ist, bekommen die Verantwortlichen dieses Dienstes sofort eine Nachricht (Nextcloud, E-Mail und Push nach ihren Einstellungen) – eine je Abmeldung, mit allen betroffenen Diensten. Bisher stand nur eine Warnung an der Karte.
+
 ## 1.4.1 – 2026-12-25
 - **Behoben: Ändern einer Reihe löschte Einträge.** Wurde ein regelmäßiger Termin unter „Termine“ geändert (auch nur die Farbe), gingen bei noch nicht freigegebenen Terminen Einteilung, Hinweis und „Wer dient?“ verloren. Jetzt bleiben sie erhalten.
 - **Behoben:** Gelöschte Termine einer Reihe entstanden neu, wenn man danach „Dieser und alle folgenden“ bzw. „Alle Termine der Reihe“ änderte.
