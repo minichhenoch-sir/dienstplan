@@ -128,11 +128,11 @@ class CalendarImport {
         return ['start' => $s->getTimestamp(), 'end' => $e->getTimestamp(), 'allweek' => $week];
     }
 
-    private function newEvent(string $title, ?string $note, array $t, ?int $sid): int {
+    private function newEvent(string $title, ?string $note, array $t, ?int $sid, bool $regular = false): int {
         $id = $this->store->saveEvent(null, [
             'title' => mb_substr($title, 0, 100), 'start_ts' => $t['start'], 'end_ts' => $t['end'],
             'allweek' => $t['allweek'] ? 1 : 0, 'note' => $note !== null && $note !== '' ? mb_substr($note, 0, 500) : null,
-        ]);
+        ] + ($regular ? ['special' => 0] : []));
         $this->store->setEventServices($id, $sid ? [$sid] : []);
         return $id;
     }
@@ -166,7 +166,7 @@ class CalendarImport {
                 if (strtoupper((string)($occ->STATUS ?? '')) === 'CANCELLED' || !($t = $this->times($occ))) {
                     continue;
                 }
-                $ids[] = $this->newEvent(trim((string)($occ->SUMMARY ?? '')) ?: $title, $note, $t, $sid);
+                $ids[] = $this->newEvent(trim((string)($occ->SUMMARY ?? '')) ?: $title, $note, $t, $sid, true);
             }
             $owner = $app['owner'];
             $n = count($ids);

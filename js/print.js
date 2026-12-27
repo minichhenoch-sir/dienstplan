@@ -14,6 +14,17 @@
 				window.location.href = q.get('back') === 'app' ? root.dataset.app : root.dataset.back
 			})
 		}
+		// Blatt „Wer dient?“: Zeitraum, Papier und Haken
+		root.querySelectorAll('[data-param]').forEach((el) => el.addEventListener('change', () => {
+			const u = new URL(window.location.href)
+			const v = el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value
+			if (!v) return
+			u.searchParams.set(el.dataset.param, v)
+			// bis vor von: den anderen Wert mitziehen
+			if (el.type === 'date' && u.searchParams.get('from') > u.searchParams.get('to')) u.searchParams.set(el.dataset.param === 'from' ? 'to' : 'from', v)
+			if (el.dataset.store) { try { localStorage.setItem(el.dataset.store, v) } catch (e) { /* egal */ } }
+			window.location.replace(u.toString())
+		}))
 		// Papier und Format wechseln (gemerkt)
 		const pick = (id, param, key) => {
 			const el = document.getElementById(id)
@@ -177,7 +188,7 @@
 		document.querySelectorAll('[data-layout]').forEach((b) => b.addEventListener('click', () => {
 			const u = new URL(window.location.href)
 			u.searchParams.set('layout', b.dataset.layout)
-			try { localStorage.setItem('dienstplan:printLayout', b.dataset.layout) } catch (e) { /* egal */ }
+			if (b.dataset.layout === 'cast') { let p = null; try { p = localStorage.getItem('dienstplan:printCastPaper') } catch (e) { /* egal */ } u.searchParams.set('paper', p || 'A4') } else try { localStorage.setItem('dienstplan:printLayout', b.dataset.layout) } catch (e) { /* egal */ }
 			window.location.replace(u.toString())
 		}))
 	})

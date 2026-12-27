@@ -231,13 +231,13 @@ class PageController extends Controller {
     #[NoAdminRequired]
     #[PublicPage]
     #[NoCSRFRequired]
-    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = ''): Response {
+    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = '', string $special = '1', string $all = '', string $names = ''): Response {
         $uid = $this->access->uid();
         if ($uid === '') {
             return new RedirectResponse($this->url->linkToRoute(Application::APP_ID . '.access.login'));
         }
         $tz = $this->settings->timezone();
-        $layout = in_array($layout, ['table', 'weeks', 'calendar', 'people'], true) ? $layout : 'table';
+        $layout = in_array($layout, ['table', 'weeks', 'calendar', 'people', 'cast'], true) ? $layout : 'table';
         $paper = in_array($paper, ['A3', 'A4', 'A5'], true) ? $paper : 'A4';
         $orient = in_array($orient, ['auto', 'portrait', 'landscape'], true) ? $orient : 'auto';
         $valid = fn ($d) => preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && strtotime($d) !== false;
@@ -287,14 +287,20 @@ class PageController extends Controller {
             }
             return null;
         };
+        $castNames = $names === '1';
         $names = [];
         $name = function ($u) use (&$names) {
             return $names[$u] ??= $this->settings->displayName($u);
         };
         $posLabel = function (array $s, int $pos): string {
             $p = $s['positions'][$pos - 1] ?? ('Platz ' . $pos);
-            return count($s['positions']) === 1 && mb_strtolower($p) === mb_strtolower($s['name']) ? '' : $p;
+            return count(array_unique($s['kind'])) === 1 && mb_strtolower($p) === mb_strtolower($s['name']) ? '' : $p;
         };
+
+        // „Wer dient?“: eigenes schlichtes Blatt, unabhängig von der Einteilung der Dienste
+        if ($layout === 'cast') {
+            return $this->printCast($uid, $f, $t, $fts, $tts, $paper === 'A3' ? 'A4' : $paper, $special !== '0', $all === '1', $castNames);
+        }
 
         // 1) Termine einsammeln
         $rows = [];
@@ -350,11 +356,12 @@ class PageController extends Controller {
                 continue;
             }
             $pos = [];
-            foreach (array_keys($s['positions']) as $i) {
-                if (!$posOn($sid, $i + 1)) {
-                    continue;
+            foreach (TeamService::kinds($s) as $k => $slots) {
+                // mehrere Personen auf demselben Platz: eine Spalte, Namen in einer Zeile
+                $slots = array_values(array_filter($slots, fn ($p) => $posOn($sid, $p)));
+                if ($slots) {
+                    $pos[] = ['pos' => $k, 'slots' => $slots, 'label' => $posLabel($s, $k), 'color' => TeamService::slotColor($s, $k)];
                 }
-                $pos[] = ['pos' => $i + 1, 'label' => $posLabel($s, $i + 1), 'color' => TeamService::slotColor($s, $i + 1)];
             }
             $columns[] = ['id' => $sid, 'name' => $s['name'], 'color' => $s['color'] ?: '#64748b', 'positions' => $pos, 'week' => ($s['period'] ?? 'event') === 'week'];
         }
@@ -500,7 +507,7 @@ class PageController extends Controller {
                         }
                         $people[$mu] ??= ['name' => $name($mu), 'uid' => $mu, 'cells' => [], 'total' => 0];
                         // Marke je Dienst und Platz („To Mi“)
-                        $key = $sid . ':' . $cpos;
+                        $key = $sid . ':' . $services[$sid]['kind'][$cpos - 1];
                         $usedKeys[$key] = true;
                         $slot = &$people[$mu]['cells'][$r['kw']][$key];
                         if ($slot === null) {
@@ -546,20 +553,20 @@ class PageController extends Controller {
             $per = ['A5' => [6, 10], 'A4' => [10, 18], 'A3' => [18, 27]][$paper][$land ? 1 : 0];
             $chunks = array_chunk($weekCols, $per, true);
             // Kürzel je Platz: „To Mi“ (Mischpult), eindeutig innerhalb des Dienstes; bei einem Platz nur „To“
-            $slotInfo = [];
             $keys = array_keys($usedKeys);
             usort($keys, fn ($a, $b) => [$order[(int)$a] ?? 0, (int)explode(':', $a)[1]] <=> [$order[(int)$b] ?? 0, (int)explode(':', $b)[1]]);
+            $slotInfo = [];
             foreach ($keys as $key) {
                 [$ks, $kp] = array_map('intval', explode(':', $key));
                 $sv = $services[$ks];
                 $names = array_map(fn ($n) => preg_replace('/[^\p{L}\p{N}]/u', '', (string)$n) ?: '?', $sv['positions']);
                 $pa = '';
-                if (count($names) > 1) {
+                if (count(array_unique($sv['kind'])) > 1) {
                     $me = $names[$kp - 1];
                     $cand = $me;
                     for ($n = 2; $n <= mb_strlen($me); $n++) {
                         $cand = mb_substr($me, 0, $n);
-                        if (!array_filter($names, fn ($o, $j) => $j !== $kp - 1 && mb_substr($o, 0, $n) === $cand, ARRAY_FILTER_USE_BOTH)) {
+                        if (!array_filter($names, fn ($o, $j) => $j !== $kp - 1 && $o !== $me && mb_substr($o, 0, $n) === $cand, ARRAY_FILTER_USE_BOTH)) {
                             break;
                         }
                     }
@@ -567,7 +574,7 @@ class PageController extends Controller {
                 }
                 $slotInfo[$key] = [
                     'abbr' => $abbr[$ks] . ($pa !== '' ? ' ' . $pa : ''),
-                    'title' => $sv['name'] . (count($names) > 1 ? ' · ' . $sv['positions'][$kp - 1] : ''),
+                    'title' => $sv['name'] . (count(array_unique($sv['kind'])) > 1 ? ' · ' . $sv['positions'][$kp - 1] : ''),
                     'color' => TeamService::slotColor($sv, $kp),
                 ];
             }
@@ -604,10 +611,10 @@ class PageController extends Controller {
         Util::addScript(Application::APP_ID, 'print');
         return new TemplateResponse(Application::APP_ID, 'print', [
             'layout' => $layout,
-            'title' => 'Dienstplan' . (($sel && count($sel) < count($allServices)) || $posSel ? ' – ' . implode(', ', array_map(fn ($id) => $allServices[$id]['name'] . (isset($posSel[$id]) ? ' (' . implode(', ', array_map(fn ($q) => $allServices[$id]['positions'][$q - 1], $posSel[$id])) . ')' : ''), $sel ?: array_keys($allServices))) : ''),
+            'title' => 'Dienstplan' . (($sel && count($sel) < count($allServices)) || $posSel ? ' – ' . implode(', ', array_map(fn ($id) => $allServices[$id]['name'] . (isset($posSel[$id]) ? ' (' . implode(', ', array_unique(array_map(fn ($q) => $allServices[$id]['positions'][$q - 1], $posSel[$id]))) . ')' : ''), $sel ?: array_keys($allServices))) : ''),
             'posSel' => $posSel,
-            'allServices' => array_values(array_map(fn ($s) => ['id' => $s['id'], 'name' => $s['name'], 'color' => $s['color'] ?: '#64748b', 'positions' => array_values($s['positions']),
-                'posColors' => array_map(fn ($i) => TeamService::slotColor($s, $i + 1), array_keys($s['positions']))], $allServices)),
+            'allServices' => array_values(array_map(fn ($s) => ['id' => $s['id'], 'name' => $s['name'], 'color' => $s['color'] ?: '#64748b', 
+                'positions' => array_map(fn ($k, $slots) => ['name' => $s['positions'][$k - 1], 'slots' => $slots, 'color' => TeamService::slotColor($s, $k)], array_keys(TeamService::kinds($s)), TeamService::kinds($s))], $allServices)),
             'sel' => $sel,
             'holState' => $hd['stateName'],
             'period' => $fmt($f) . ' – ' . $fmt($t),
@@ -627,6 +634,84 @@ class PageController extends Controller {
             'mineOn' => $mine === '1',
             'drafts' => $hasDrafts,
             'count' => count($rows),
+            'backUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),
+            'appUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
+        ], TemplateResponse::RENDER_AS_BASE);
+    }
+
+    /**
+     * Druckblatt „Wer dient?“: Datum, Veranstaltung und je Gruppe eine Spalte mit X. Der Hinweis eines Termins steht
+     * quer über den freien Spalten, reine Hinweiszeilen über der ganzen Zeile.
+     */
+    private function printCast(string $uid, string $f, string $t, int $fts, int $tts, string $paper, bool $withSpecial, bool $all, bool $names): Response {
+        $tz = $this->settings->timezone();
+        $events = array_values(array_filter($this->plan->eventsFor($uid, $fts, $tts), fn ($e) => !$e['cancelled'] && !$e['allweek'] && ($withSpecial || !$e['special'])));
+        // Veranstaltungen, bei denen im Zeitraum irgendwann jemand dient, erscheinen auch ohne Eintrag (Lücken sieht man so);
+        // andere regelmäßige Termine (z. B. Proben) nur mit „Auch ohne Eintrag“
+        $served = [];
+        foreach ($events as $e) {
+            if ($e['cast']) {
+                $served[$e['title']] = true;
+            }
+        }
+        $events = array_values(array_filter($events, fn ($e) => $all || $e['special'] || $e['cast'] || trim((string)$e['note']) !== '' || isset($served[$e['title']])));
+        $local = fn (int $ts) => (new \DateTimeImmutable('@' . $ts))->setTimezone($tz);
+        // mehrere Veranstaltungen am selben Tag: „vm.“ / „nm.“
+        $halves = [];
+        foreach ($events as $e) {
+            if (!$e['line']) {
+                $halves[$local($e['start'])->format('Y-m-d')][(int)$local($e['start'])->format('H') < 12 ? 'vm.' : 'nm.'] = true;
+            }
+        }
+        $groups = array_values($this->cast->groups());
+        $rows = [];
+        $prevMonth = '';
+        foreach ($events as $e) {
+            $s = $local($e['start']);
+            $half = (int)$s->format('H') < 12 ? 'vm.' : 'nm.';
+            $title = $e['title'];
+            if (!$e['line'] && count($halves[$s->format('Y-m-d')]) > 1 && !preg_match('/\b[vn]m\.?$/u', $title)) {
+                $title .= ' ' . $half;
+            }
+            $cells = [];
+            $text = [];
+            foreach ($e['cast'] as $c) {
+                $people = implode(', ', array_map(fn ($u) => $this->settings->displayName($u), $c['uids']));
+                if ($c['group']) {
+                    $cells[$c['group']] = $names && $people !== '' ? $people : 'X';
+                } else {
+                    $text[] = $people;
+                }
+            }
+            if (trim((string)$e['note']) !== '') {
+                $text[] = trim((string)$e['note']);
+            }
+            $month = $s->format('Y-m');
+            $row = ['newMonth' => $rows && $month !== $prevMonth, 'day' => self::WD[(int)$s->format('N')] . ' ' . $s->format('d.m.'), 'title' => $title, 'line' => $e['line'], 'text' => implode('; ', $text), 'cells' => [], 'span' => 0];
+            $prevMonth = $month;
+            // Zellen bis zur letzten Gruppe mit Eintrag, danach der Text über den übrigen Spalten
+            $last = -1;
+            foreach ($groups as $i => $g) {
+                $last = isset($cells[$g['id']]) ? $i : $last;
+            }
+            $cut = $row['text'] !== '' && $last < count($groups) - 1 ? $last + 1 : count($groups);
+            for ($i = 0; $i < $cut; $i++) {
+                $row['cells'][] = $cells[$groups[$i]['id']] ?? '';
+            }
+            $row['span'] = count($groups) - $cut;
+            $rows[] = $row;
+        }
+        $a = new \DateTimeImmutable($f, $tz);
+        $b = new \DateTimeImmutable($t, $tz);
+        $m1 = self::MONTHS[(int)$a->format('n')];
+        $m2 = self::MONTHS[(int)$b->format('n')] . ' ' . $b->format('Y');
+        $same = $a->format('Y-m') === $b->format('Y-m');
+        Util::addStyle(Application::APP_ID, 'printview');
+        Util::addScript(Application::APP_ID, 'print');
+        return new TemplateResponse(Application::APP_ID, 'printcast', [
+            'title' => 'Dienstplan für ' . ($same ? '' : $m1 . ($a->format('Y') !== $b->format('Y') ? ' ' . $a->format('Y') : '') . '–') . $m2,
+            'groups' => array_column($groups, 'name'), 'rows' => $rows, 'from' => $f, 'to' => $t, 'paper' => $paper,
+            'special' => $withSpecial, 'all' => $all, 'names' => $names,
             'backUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),
             'appUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.app'),
         ], TemplateResponse::RENDER_AS_BASE);

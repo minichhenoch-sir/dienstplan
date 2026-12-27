@@ -360,9 +360,10 @@ class CalendarService {
                     }
                     $a = $assign[$ev['id']][$sid] ?? [];
                     $cells = [];
-                    foreach (array_keys($svc['positions']) as $i) {
-                        $who = isset($a[$i + 1]) ? $name($a[$i + 1]) : 'offen';
-                        $cells[] = count($svc['positions']) > 1 ? $svc['positions'][$i] . ': ' . $who : $who;
+                    $kinds = TeamService::kinds($svc);
+                    foreach ($kinds as $k => $slots) {
+                        $who = $this->slotNames($a, $slots, $name);
+                        $cells[] = count($kinds) > 1 ? $svc['positions'][$k - 1] . ': ' . $who : $who;
                     }
                     $lines[] = $svc['name'] . ' – ' . implode(', ', $cells);
                 }
@@ -384,7 +385,7 @@ class CalendarService {
                     $others = [];
                     foreach ($a as $op => $ou) {
                         if ($op !== $pos) {
-                            $others[] = $name($ou) . (count($svc['positions']) > 1 ? ' (' . $posName($op) . ')' : '');
+                            $others[] = $name($ou) . (count(TeamService::kinds($svc)) > 1 ? ' (' . $posName($op) . ')' : '');
                         }
                     }
                     $desc = 'Dienst: ' . $this->teams->slotLabel($sid, $pos) . ($others ? "\nMit: " . implode(', ', $others) : '')
@@ -394,8 +395,8 @@ class CalendarService {
                 }
                 if ($svc['sharedOwner'] !== '') {
                     $lines = [];
-                    foreach (array_keys($svc['positions']) as $i) {
-                        $lines[] = $posName($i + 1) . ': ' . (isset($a[$i + 1]) ? $name($a[$i + 1]) : 'offen');
+                    foreach (TeamService::kinds($svc) as $k => $slots) {
+                        $lines[] = $posName($k) . ': ' . $this->slotNames($a, $slots, $name);
                     }
                     $short = implode(' / ', array_map($name, array_values($a)));
                     $team[$sid][$key . '.ics'] = $this->ics($key, $ev['start'], $ev['end'],
@@ -530,5 +531,22 @@ class CalendarService {
         }
         $this->store->saveService($svc['id'], ['sharedWith' => [], 'sharedOwner' => '']);
         $this->teams->reset();
+    }
+
+    /** Namen auf den Plätzen einer Aufgabe in einer Zeile, z. B. „Anna, Ben, 1 offen“ */
+    private function slotNames(array $assign, array $slots, callable $name): string {
+        $l = [];
+        $open = 0;
+        foreach ($slots as $p) {
+            if (isset($assign[$p])) {
+                $l[] = $name($assign[$p]);
+            } else {
+                $open++;
+            }
+        }
+        if ($open) {
+            $l[] = count($slots) > 1 ? $open . ' offen' : 'offen';
+        }
+        return implode(', ', $l);
     }
 }

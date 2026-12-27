@@ -14,6 +14,7 @@ namespace OCA\Dienstplan\Service;
  * Rhythmus (je Dienst wählbar): „alle N Wochen“ als Ziel (Bewertung) oder fest (Regel), oder fester Turnus
  * (feste Reihenfolge der Personen, die immer wieder durchläuft). Vorrang der Plätze: wichtigere Plätze
  * bekommen bei gleicher Gesamtbewertung die besser passende Person.
+ * Feste Gruppen: werden nur zusammen eingeteilt. Fehlt jemand (höchstens die Hälfte), wird nur für ihn Ersatz gesucht.
  */
 class Planner {
     /** @var array<string,int> */
@@ -43,8 +44,24 @@ class Planner {
         private Availability $availability,
         private PlanContext $ctx,
         private ?\DateTimeZone $tz = null,
+        array $teams = [],
     ) {
         $this->n = max(1, count($service['positions']));
+        foreach (range(1, $this->n) as $p) {
+            $this->kind[$p] = $service['kind'][$p - 1] ?? $p;
+        }
+        $this->kinds = array_values(array_unique($this->kind));
+        $this->service['rules'] = isset($service['kind']) ? TeamService::slotRules($service) : ($service['rules'] ?? []);
+        foreach ($teams as $t) {
+            $uids = array_values(array_filter($t['uids'], fn ($u) => isset($people[$u]) && !isset($this->teamOf[$u])));
+            if (count($uids) < 2) {
+                continue; // zu wenige aktive Mitglieder: die übrige Person wird normal eingeteilt
+            }
+            $this->teams[$t['id']] = ['uids' => $uids, 'position' => isset($this->kind[$t['position']]) ? $this->kind[$t['position']] : 0, 'name' => $t['name'] ?? ''];
+            foreach ($uids as $u) {
+                $this->teamOf[$u] = $t['id'];
+            }
+        }
         // „Neuling nie allein“ ist unerfüllbar, wenn es (noch) gar keine erfahrene Person gibt → dann nicht anwenden
         if (!array_filter($people, fn ($p) => $p['experienced'] ?? false)) {
             $this->service['newbieRule'] = false;
@@ -72,6 +89,14 @@ class Planner {
         }
     }
 
+    /** @var array<int,int> Platz => erster Platz mit derselben Aufgabe (mehrere Personen auf einem Platz) */
+    private array $kind = [];
+    /** @var int[] */
+    private array $kinds = [];
+    /** @var array<int,array{uids:string[],position:int,name:string}> feste Gruppen */
+    private array $teams = [];
+    /** @var array<string,int> uid => feste Gruppe */
+    private array $teamOf = [];
     /** @var array<int,float> Platz => Gewicht aus dem Vorrang */
     private array $posWeight = [];
     private bool $hasPrio = false;
@@ -240,6 +265,7 @@ class Planner {
             return;
         }
         $this->count[$uid]++;
+        $pos = $this->kind[$pos] ?? $pos;
         $this->posCount[$uid][$pos] = ($this->posCount[$uid][$pos] ?? 0) + 1;
         $this->starts[$uid][] = $start;
     }
@@ -271,7 +297,7 @@ class Planner {
         $prev = ($this->service['rules'] ?? []) ? $this->previous($gStart, $key) : null;
         foreach ($prev ? $this->service['rules'] : [] as $rule) {
             $u = $prev['slots'][$rule['from']] ?? null;
-            if ($u === null || isset($fixed[$rule['to']]) || in_array($u, $fixed, true) || in_array($u, $forced, true)) {
+            if ($u === null || isset($this->teamOf[$u]) || isset($fixed[$rule['to']]) || in_array($u, $fixed, true) || in_array($u, $forced, true)) {
                 continue;
             }
             $why = null;
@@ -299,7 +325,7 @@ class Planner {
             if (in_array($u, $fixed, true)) {
                 return false;
             }
-            if (!$this->rhythmAllows($u, min(array_column($group, 'start')))) {
+            if (!$this->dueNow($u, min(array_column($group, 'start')))) {
                 return false; // fester Rhythmus: lieber offen lassen
             }
             foreach ($group as $g) {
@@ -312,11 +338,8 @@ class Planner {
         };
         $avail = $mkAvail();
         $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
-        // Vorauswahl: bei vielen Plätzen nur die aussichtsreichsten Personen durchprobieren
-        if ($this->n > 2 && count($avail) > 12) {
-            usort($avail, fn ($a, $b) => $this->score($a, 1, $ev['start']) <=> $this->score($b, 1, $ev['start']));
-            $avail = array_slice($avail, 0, 12);
-        }
+        // viele Plätze oder feste Gruppen: Suche mit begrenzter Breite statt alle Möglichkeiten durchzuprobieren
+        $wide = $this->n > 2 || $this->teams;
         $best = [];
         $bestKey = [0, 0.0];
         $cur = [];
@@ -361,7 +384,11 @@ class Planner {
             // Platz leer lassen (nur als Notlösung – volle Besetzungen gewinnen immer)
             $search($pos + 1, $score);
         };
-        $search(1, 0.0);
+        if ($wide) {
+            $best = $this->solve($avail, $fixed, $ev['start']);
+        } else {
+            $search(1, 0.0);
+        }
         if ($forced && !$best) {
             // Aufrücken passt nicht zu den festen Regeln (z. B. Paar, Neuling) → ohne Aufrücken planen
             foreach (array_keys($forced) as $p) {
@@ -372,7 +399,11 @@ class Planner {
             $avail = $mkAvail();
             $best = [];
             $bestKey = [0, 0.0];
-            $search(1, 0.0);
+            if ($wide) {
+                $best = $this->solve($avail, $fixed, $ev['start']);
+            } else {
+                $search(1, 0.0);
+            }
         }
         if (count($best) < $this->n) {
             $warnings[] = 'Keine vollständige Besetzung möglich, die alle Regeln erfüllt.';
@@ -396,6 +427,226 @@ class Planner {
             $this->ctx->addBusy($g['start'], $g['end'], array_values($best), !empty($g['allweek']));
         }
         return ['assign' => $best, 'warnings' => $warnings];
+    }
+
+    /** Fester Rhythmus: Ist die Person dran? Bei festen Gruppen entscheidet die Mehrheit – sonst fiele nach jedem Ersatz jemand heraus. */
+    private function dueNow(string $uid, int $start): bool {
+        if ($this->rhythmAllows($uid, $start)) {
+            return true;
+        }
+        $t = $this->teams[$this->teamOf[$uid] ?? 0] ?? null;
+        return $t && 2 * count(array_filter($t['uids'], fn ($u) => $this->rhythmAllows($u, $start))) >= count($t['uids']);
+    }
+
+    /**
+     * Besetzung suchen, wenn es viele Plätze oder feste Gruppen gibt: Platz für Platz, behalten werden jeweils nur die
+     * aussichtsreichsten Teil-Besetzungen.
+     * @param string[] $avail wer kann (ohne die fest gesetzten) @param array<int,string> $fixed
+     * @return array<int,string> Platz => uid
+     */
+    private function solve(array $avail, array $fixed, int $start): array {
+        $best = $this->beam($avail, $fixed, $start);
+        if ($this->required && (!$best || count($best) < $this->n)) {
+            // Personen mit fester Paar-Regel können gute Teil-Besetzungen blockieren → auch ohne sie versuchen
+            $alt = $this->beam(array_values(array_filter($avail, fn ($u) => empty($this->required[$u]))), $fixed, $start);
+            if (count($alt) > count($best)) {
+                return $alt;
+            }
+        }
+        return $best;
+    }
+
+    private function beam(array $avail, array $fixed, int $start): array {
+        $free = array_values(array_filter(range(1, $this->n), fn ($p) => !isset($fixed[$p])));
+        $isAvail = array_flip($avail);
+        // Bewertung je Person und Aufgabe; Durchschnitt, um verschieden weit besetzte Zwischenstände zu vergleichen
+        $sc = [];
+        foreach ($avail as $u) {
+            foreach ($this->kinds as $k) {
+                $sc[$u][$k] = $this->allowedAt($u, $k) || $this->allowedKind($u, $k) ? $this->turnTerm($u) + ($this->posWeight[$k] ?? 1.0) * $this->baseScore($u, $k, $start) : null;
+            }
+        }
+        $all = array_filter(array_merge(...array_map('array_values', array_values($sc)) ?: [[]]), fn ($x) => $x !== null);
+        $avg = $all ? array_sum($all) / count($all) : 0.0;
+        $single = array_values(array_filter($avail, fn ($u) => !isset($this->teamOf[$u])));
+        // schwierige Plätze zuerst: hoher Vorrang, dann wenige passende Personen; gleiche Aufgaben bleiben beisammen
+        $few = [];
+        foreach ($this->kinds as $k) {
+            $few[$k] = count(array_filter($avail, fn ($u) => $sc[$u][$k] !== null));
+        }
+        usort($free, fn ($a, $b) => [-$this->posWeight[$a], $few[$this->kind[$a]], $a] <=> [-$this->posWeight[$b], $few[$this->kind[$b]], $b]);
+        // e: offene Plätze, w: deren Gewicht, s: Bewertung, x: noch zu ersetzende Personen fester Gruppen, t: benutzte Gruppen, l: Reihenfolge je Aufgabe
+        $states = [['set' => $fixed, 'e' => 0, 'w' => 0.0, 's' => 0.0, 'k' => 0.0, 'x' => 0, 't' => [], 'l' => []]];
+        $place = function (array $st, array $slots) use ($sc, $avg): array {
+            foreach ($slots as $p => $u) {
+                foreach ($st['set'] as $o) {
+                    if (!isset($this->teamOf[$u]) || ($this->teamOf[$o] ?? 0) !== $this->teamOf[$u]) {
+                        $c = 3 * ($this->pairCount[$this->pairKey($u, $o)] ?? 0);
+                        $st['s'] += $c;
+                        $st['k'] += $c;
+                    }
+                }
+                $st['set'][$p] = $u;
+                $st['s'] += $sc[$u][$this->kind[$p]];
+                $st['k'] += $sc[$u][$this->kind[$p]] - $avg;
+            }
+            return $st;
+        };
+        foreach ($free as $i => $p) {
+            $k = $this->kind[$p];
+            $next = [];
+            foreach ($states as $st) {
+                if (isset($st['set'][$p])) {
+                    $next[] = $st;
+                    continue;
+                }
+                $used = array_flip($st['set']);
+                // Platz offen lassen
+                $o = $st;
+                $o['e']++;
+                $o['w'] += $this->posWeight[$p];
+                $next[] = $o;
+                // einzelne Person (bei gleichen Plätzen nur in einer Reihenfolge – sonst käme jede Besetzung mehrfach vor)
+                foreach ($single as $j => $u) {
+                    if (isset($used[$u]) || $sc[$u][$k] === null || $j <= ($st['l'][$k] ?? -1) || !$this->allowedAt($u, $p)) {
+                        continue;
+                    }
+                    $o = $place($st, [$p => $u]);
+                    $o['l'][$k] = $j;
+                    $o['x'] = max(0, $o['x'] - 1);
+                    $next[] = $o;
+                }
+                // Ersatz für eine fehlende Person einer festen Gruppe: zur Not jemand aus einer anderen Gruppe
+                if ($st['x'] > 0) {
+                    foreach ($avail as $u) {
+                        $t = $this->teamOf[$u] ?? 0;
+                        if (!$t || isset($st['t'][$t]) || isset($used[$u]) || $sc[$u][$k] === null || !$this->allowedAt($u, $p)) {
+                            continue;
+                        }
+                        $o = $place($st, [$p => $u]);
+                        $o['s'] += 400;
+                        $o['k'] += 400;
+                        $o['x']--;
+                        $o['t'][$t] = true;
+                        $next[] = $o;
+                    }
+                }
+                // feste Gruppe
+                $open = array_values(array_filter(array_slice($free, $i), fn ($q) => !isset($st['set'][$q])));
+                foreach ($this->teams as $tid => $t) {
+                    if (isset($st['t'][$tid]) || ($t['position'] && $t['position'] !== $k)) {
+                        continue;
+                    }
+                    $here = array_filter($t['uids'], fn ($u) => isset($used[$u])); // schon von Hand gesetzt
+                    $go = array_values(array_filter($t['uids'], fn ($u) => !isset($used[$u]) && isset($isAvail[$u])));
+                    if (!$go || 2 * (count($go) + count($here)) < count($t['uids'])) {
+                        continue;
+                    }
+                    $slots = $t['position'] ? array_values(array_filter($open, fn ($q) => $this->kind[$q] === $k)) : $open;
+                    if (count($slots) < count($go) || count($slots) + count($here) < min(count($t['uids']), $t['position'] ? count(array_keys($this->kind, $k, true)) : $this->n)) {
+                        continue; // passt nicht (mehr) ganz hinein
+                    }
+                    foreach ($this->placements($go, $slots, $p, $sc) as $pl) {
+                        $o = $place($st, $pl);
+                        $o['t'][$tid] = true;
+                        $o['x'] += count($t['uids']) - count($go) - count($here);
+                        if ($here) {
+                            $o['s'] -= 300; // der Rest der Gruppe gehört dazu
+                            $o['k'] -= 300;
+                        }
+                        $next[] = $o;
+                    }
+                }
+            }
+            $states = $this->prune($next);
+        }
+        $best = null;
+        foreach ($states as $st) {
+            if (!$st['set'] || ($best && [$best['e'], $best['w'], $best['s']] <= [$st['e'], $st['w'], $st['s']]) || $this->ruleViolations($st['set'])) {
+                continue;
+            }
+            $best = $st;
+        }
+        return $best['set'] ?? [];
+    }
+
+    private function allowedKind(string $uid, int $kind): bool {
+        foreach ($this->kind as $p => $k) {
+            if ($k === $kind && $this->allowedAt($uid, $p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Mögliche Verteilungen der Personen auf freie Plätze; Platz $first ist immer dabei. @return array<int,array<int,string>> */
+    private function placements(array $uids, array $slots, int $first, array $sc): array {
+        $out = [];
+        $seen = [];
+        $walk = function (int $i, array $cur) use (&$walk, &$out, &$seen, $uids, $slots, $first, $sc): void {
+            if (count($out) >= 40) {
+                return;
+            }
+            if ($i === count($uids)) {
+                if (isset($cur[$first])) {
+                    $sig = [];
+                    foreach ($cur as $p => $u) {
+                        $sig[] = $u . '|' . $this->kind[$p];
+                    }
+                    sort($sig);
+                    $sig = implode(',', $sig);
+                    if (!isset($seen[$sig])) {
+                        $seen[$sig] = true;
+                        $out[] = $cur;
+                    }
+                }
+                return;
+            }
+            $kinds = [];
+            foreach ($slots as $p) {
+                $k = $this->kind[$p];
+                // gleiche Plätze der Reihe nach füllen
+                if (isset($cur[$p]) || isset($kinds[$k]) || $sc[$uids[$i]][$k] === null || !$this->allowedAt($uids[$i], $p)) {
+                    continue;
+                }
+                $kinds[$k] = true;
+                $walk($i + 1, $cur + [$p => $uids[$i]]);
+            }
+        };
+        $walk(0, []);
+        return $out;
+    }
+
+    /** Aussichtsreichste Zwischenstände behalten – dazu welche mit erfahrener Person (sonst scheitern am Ende alle an „Neuling nie allein“) */
+    private function prune(array $states, int $keep = 160): array {
+        if (count($states) <= $keep) {
+            return $states;
+        }
+        usort($states, fn ($a, $b) => [$a['e'], $a['w'], $a['k']] <=> [$b['e'], $b['w'], $b['k']]);
+        $out = array_slice($states, 0, $keep);
+        if ($this->service['newbieRule']) {
+            $more = 0;
+            for ($i = $keep; $i < count($states) && $more < 40; $i++) {
+                if (array_filter($states[$i]['set'], fn ($u) => $this->people[$u]['experienced'] ?? false)) {
+                    $out[] = $states[$i];
+                    $more++;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** Hinweise, wenn eine feste Gruppe getrennt eingeteilt ist, obwohl die fehlende Person könnte. @return string[] */
+    public function splitTeams(array $assign, array $ev, callable $name, array $elsewhere = []): array {
+        $w = [];
+        foreach ($this->teams as $t) {
+            $in = array_intersect($t['uids'], $assign);
+            $out = array_filter(array_diff($t['uids'], $assign, $elsewhere), fn ($u) => $this->canWork($u, $ev));
+            if ($out && 2 * count($in) >= count($t['uids'])) {
+                $w[] = 'Feste Gruppe getrennt: ' . implode(', ', array_map($name, $out)) . ' gehört zu ' . implode(', ', array_map($name, $in)) . '.';
+            }
+        }
+        return $w;
     }
 
     public function canWork(string $uid, array $ev): bool {
@@ -473,14 +724,15 @@ class Planner {
         } else {
             $s -= 40;                           // in diesem Dienst noch nie dran
         }
-        if ($this->n > 1) {
+        $pos = $this->kind[$pos] ?? $pos;
+        if (count($this->kinds) > 1) {
             $others = 0;
-            for ($p = 1; $p <= $this->n; $p++) {
+            foreach ($this->kinds as $p) {
                 if ($p !== $pos) {
                     $others += $this->posCount[$uid][$p] ?? 0;
                 }
             }
-            $s += 4 * (($this->posCount[$uid][$pos] ?? 0) - $others / ($this->n - 1));
+            $s += 4 * (($this->posCount[$uid][$pos] ?? 0) - $others / (count($this->kinds) - 1));
         }
         $s += (crc32($uid . $start . $pos) % 100) / 1000; // stabile Zufallsentscheidung bei Gleichstand
         return $s;
@@ -522,7 +774,8 @@ class Planner {
                 $viol[] = $name($u) . ' ist laut festem Rhythmus (alle ' . $this->rhythmWeeks($u) . ' Wochen) jetzt nicht dran.';
             }
             $out[] = ['uid' => $u, 'available' => $ok, 'reason' => $why, 'violations' => $viol, 'count' => $this->count[$u],
-                'score' => ($ok ? 0 : 10000) + ($viol ? 5000 : 0) + $this->score($u, $pos, $ev['start'])];
+                // Rest einer festen Gruppe zuerst anbieten
+                'score' => (isset($this->teamOf[$u]) && array_intersect($this->teams[$this->teamOf[$u]]['uids'], array_diff($current, [$u])) ? -2000 : 0) + ($ok ? 0 : 10000) + ($viol ? 5000 : 0) + $this->score($u, $pos, $ev['start'])];
         }
         usort($out, fn ($a, $b) => $a['score'] <=> $b['score']);
         return $out;

@@ -79,6 +79,7 @@ class Store {
             'name' => $r['name'],
             'color' => $r['color'] ?: null,
             'positions' => $pos ?: [$r['name']],
+            'kind' => self::kinds($pos ?: [$r['name']]),
             'groups' => self::groups($r['groups_json'] ?? null, (string)($r['group_id'] ?? ''), count($pos ?: [1])),
             'managers' => array_values(array_filter(self::json($r['managers']), 'is_string')),
             'newbieRule' => (int)$r['newbie_rule'] === 1,
@@ -95,6 +96,18 @@ class Store {
             'rhythm' => in_array($r['rhythm'] ?? '', ['target', 'strict', 'turnus'], true) ? $r['rhythm'] : '',
             'rhythmWeeks' => max(0, min(52, (int)($r['rhythm_weeks'] ?? 0))),
         ];
+    }
+
+    /**
+     * Mehrere Personen auf demselben Platz (z. B. 3 Ordner) sind aufeinanderfolgende Plätze mit gleichem Namen.
+     * @return int[] je Platz der erste Platz mit dieser Aufgabe, z. B. [Schlüssel, Ordner, Ordner] → [1, 2, 2]
+     */
+    public static function kinds(array $positions): array {
+        $out = [];
+        foreach (array_values($positions) as $i => $p) {
+            $out[] = $i > 0 && $positions[$i - 1] === $p ? $out[$i - 1] : $i + 1;
+        }
+        return $out;
     }
 
     /** Vorrang: 1 = hoch, 2 = normal, 3 = niedrig */
@@ -222,7 +235,7 @@ class Store {
     }
 
     public function deleteService(int $id): void {
-        foreach (['dp_members', 'dp_pairs', 'dp_event_svc', 'dp_assign', 'dp_swaps'] as $t) {
+        foreach (['dp_members', 'dp_pairs', 'dp_teams', 'dp_event_svc', 'dp_assign', 'dp_swaps'] as $t) {
             $this->deleteWhere($t, ['service_id' => $id]);
         }
         foreach ($this->series() as $s) {
@@ -233,13 +246,119 @@ class Store {
         $this->deleteWhere('dp_services', ['id' => $id]);
     }
 
-    /** Plätze über der neuen Anzahl entfernen (wenn ein Dienst weniger Plätze bekommt). */
-    public function trimPositions(int $serviceId, int $count): void {
-        $qb = $this->db->getQueryBuilder();
-        $qb->delete('dp_assign')
-            ->where($qb->expr()->eq('service_id', $qb->createNamedParameter($serviceId, IQueryBuilder::PARAM_INT)))
-            ->andWhere($qb->expr()->gt('position', $qb->createNamedParameter($count, IQueryBuilder::PARAM_INT)));
-        $qb->executeStatement();
+    /**
+     * Plätze eines Dienstes haben sich geändert (entfernt, eingefügt, andere Personenzahl): Einteilungen, Anfragen,
+     * Mitglieder-Einstellungen und feste Gruppen ziehen auf die neuen Platznummern um.
+     * @param int[] $from je neuem Platz die bisherige Nummer (0 = neu)
+     * @param int[] $kind siehe kinds(), für die neuen Plätze
+     */
+    public function remapPositions(int $serviceId, int $oldCount, array $from, array $kind): void {
+        $map = [];
+        foreach ($from as $i => $old) {
+            if ($old > 0) {
+                $map[$old] = $i + 1;
+            }
+        }
+        $same = true;
+        for ($p = 1; $p <= $oldCount; $p++) {
+            $same = $same && ($map[$p] ?? 0) === $p;
+        }
+        if (!$same) {
+            // Anfragen zu weggefallenen Plätzen sind hinfällig
+            foreach ($this->all('dp_swaps', ['status' => 'open']) as $r) {
+                if (((int)$r['service_id'] === $serviceId && !isset($map[(int)$r['position']]))
+                    || ((int)($r['other_service_id'] ?? 0) === $serviceId && !isset($map[(int)$r['other_position']]))) {
+                    $this->closeSwap((int)$r['id'], 'void', '');
+                }
+            }
+            // in zwei Schritten, damit sich alte und neue Nummern nicht in die Quere kommen
+            $set = function (string $table, string $svcCol, string $col, int $old, int $new) use ($serviceId): void {
+                $qb = $this->db->getQueryBuilder();
+                $qb->update($table)->set($col, $qb->createNamedParameter($new, IQueryBuilder::PARAM_INT))
+                    ->where($qb->expr()->eq($svcCol, $qb->createNamedParameter($serviceId, IQueryBuilder::PARAM_INT)))
+                    ->andWhere($qb->expr()->eq($col, $qb->createNamedParameter($old, IQueryBuilder::PARAM_INT)))->executeStatement();
+            };
+            for ($p = 1; $p <= $oldCount; $p++) {
+                if (!isset($map[$p])) {
+                    $this->deleteWhere('dp_assign', ['service_id' => $serviceId, 'position' => $p]);
+                }
+            }
+            foreach ([['dp_assign', 'service_id', 'position'], ['dp_told', 'service_id', 'position'], ['dp_swaps', 'service_id', 'position'], ['dp_swaps', 'other_service_id', 'other_position']] as [$t, $s, $c]) {
+                for ($p = 1; $p <= $oldCount; $p++) {
+                    $set($t, $s, $c, $p, 1000 + $p);
+                }
+                foreach ($map as $old => $new) {
+                    $set($t, $s, $c, 1000 + $old, $new);
+                }
+            }
+        }
+        // Ein zusätzlicher Platz derselben Aufgabe gilt für alle, die diese Aufgabe schon übernehmen
+        $list = function (array $old) use ($from, $kind): array {
+            $kinds = [];
+            foreach ($from as $i => $o) {
+                if ($o > 0 && in_array($o, $old, true)) {
+                    $kinds[$kind[$i]] = true;
+                }
+            }
+            $new = array_values(array_filter(range(1, count($from)), fn ($p) => isset($kinds[$kind[$p - 1]])));
+            return count($new) >= count($from) ? [] : $new;
+        };
+        foreach ($this->all('dp_members', ['service_id' => $serviceId]) as $r) {
+            $old = self::posList($r['positions'] ?? null);
+            if ($old) {
+                $new = $list($old);
+                $this->update('dp_members', (int)$r['id'], ['positions' => $new ? json_encode($new) : null]);
+            }
+        }
+        foreach ($this->all('dp_teams', ['service_id' => $serviceId]) as $r) {
+            $p = (int)$r['position'];
+            if ($p > 0) {
+                $this->update('dp_teams', (int)$r['id'], ['position' => isset($map[$p]) ? $kind[$map[$p] - 1] : 0]);
+            }
+        }
+    }
+
+    // ---- Feste Gruppen (immer zusammen eingeteilt) ----
+    private function teamRow(array $r): array {
+        return ['id' => (int)$r['id'], 'service' => (int)$r['service_id'], 'name' => (string)$r['name'],
+            'uids' => array_values(array_filter(self::json($r['uids']), 'is_string')), 'position' => (int)$r['position']];
+    }
+
+    /** @return array<int,array{id:int,service:int,name:string,uids:string[],position:int}> */
+    public function teams(int $serviceId): array {
+        return array_map([$this, 'teamRow'], $this->all('dp_teams', ['service_id' => $serviceId], 'id'));
+    }
+
+    public function team(int $id): ?array {
+        $rows = $this->all('dp_teams', ['id' => $id]);
+        return $rows ? $this->teamRow($rows[0]) : null;
+    }
+
+    public function saveTeam(?int $id, int $serviceId, string $name, array $uids, int $position): int {
+        $d = ['service_id' => $serviceId, 'name' => $name === '' ? null : $name, 'uids' => json_encode(array_values($uids)), 'position' => $position];
+        if ($id) {
+            $this->update('dp_teams', $id, $d);
+            return $id;
+        }
+        return $this->insert('dp_teams', $d);
+    }
+
+    public function deleteTeam(int $id): void {
+        $this->deleteWhere('dp_teams', ['id' => $id]);
+    }
+
+    /** Person aus festen Gruppen nehmen (eines Dienstes oder überall); Gruppen mit nur noch einer Person fallen weg */
+    public function leaveTeams(string $uid, ?int $serviceId = null): void {
+        foreach (array_map([$this, 'teamRow'], $this->all('dp_teams', $serviceId === null ? [] : ['service_id' => $serviceId])) as $t) {
+            if (in_array($uid, $t['uids'], true)) {
+                $rest = array_values(array_diff($t['uids'], [$uid]));
+                if (count($rest) < 2) {
+                    $this->deleteTeam($t['id']);
+                } else {
+                    $this->saveTeam($t['id'], $t['service'], $t['name'], $rest, $t['position']);
+                }
+            }
+        }
     }
 
     // ---- Mitglieder (Einstellungen je Dienst) ----
@@ -308,6 +427,7 @@ class Store {
 
     public function deleteMember(int $serviceId, string $uid): void {
         $this->deleteWhere('dp_members', ['service_id' => $serviceId, 'uid' => $uid]);
+        $this->leaveTeams($uid, $serviceId);
     }
 
     // ---- Verknüpfungen mit Einträgen aus der Kalender-App ----
@@ -448,6 +568,7 @@ class Store {
             'color' => $r['color'] ?: null,
             'services' => array_values(array_map('intval', self::json($r['services']))),
             'kind' => ($r['kind'] ?? 'time') === 'week' ? 'week' : 'time',
+            'special' => (int)($r['special'] ?? 0) === 1,
         ], $this->all('dp_series', [], 'weekday'));
     }
 
@@ -457,6 +578,7 @@ class Store {
             'interval_weeks' => $d['interval'], 'nth' => $d['nth'], 'valid_from' => $d['from'], 'valid_until' => $d['until'],
             'color' => $d['color'] ?? null, 'services' => json_encode(array_values($d['services'])),
             'kind' => ($d['kind'] ?? 'time') === 'week' ? 'week' : 'time',
+            'special' => !empty($d['special']) ? 1 : 0,
         ];
         if ($id) {
             $this->update('dp_series', $id, $data);
@@ -478,6 +600,10 @@ class Store {
             'color' => $r['color'] ?: null,
             'allweek' => (int)($r['allweek'] ?? 0) === 1,
             'seriesTs' => isset($r['series_ts']) && $r['series_ts'] !== null ? (int)$r['series_ts'] : null,
+            // Sonderveranstaltung? null = keine eigene Angabe (dann gilt die Reihe)
+            'special' => isset($r['special']) ? (int)$r['special'] >= 1 : null,
+            // nur eine Hinweiszeile (z. B. „Jugendtreffen in Espelkamp“): geht im Druck über die ganze Zeile
+            'line' => (int)($r['special'] ?? 0) === 2,
             'svc' => [],
         ];
     }
@@ -879,6 +1005,7 @@ class Store {
         }
         $this->deleteWhere('dp_pairs', ['uid_a' => $uid]);
         $this->deleteWhere('dp_pairs', ['uid_b' => $uid]);
+        $this->leaveTeams($uid);
         foreach ($this->all('dp_swaps', ['status' => 'open']) as $r) {
             if ($r['from_uid'] === $uid || $r['to_uid'] === $uid) {
                 $this->closeSwap((int)$r['id'], 'void', '');

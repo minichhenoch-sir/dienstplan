@@ -280,3 +280,43 @@ body:has(#dp-print) #content, body:has(#dp-print) #content-vue { padding-top: 0 
 	#dp-print .dp-pb-opts { display: none !important; }
 	#dp-print .dp-sheet-paper + .dp-sheet-paper { break-before: page; page-break-before: always; }
 }
+
+/* ---------- Mehrere Personen auf einem Platz: Namen in einer Zeile */
+#dp-print .dp-grid td.many { min-width: 12em; }
+#dp-print .dp-grid td.many > span { white-space: nowrap; }
+
+/* ---------- „Wer dient?“ */
+#dp-print .dp-pb-paper input[type=date] { min-height: 36px; margin: 0; padding: 0 8px; border-radius: 9px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; }
+#dp-print .dp-cast-title { font-size: 21px; margin: 0 0 10px; padding-bottom: 8px; border-bottom: 2px solid var(--ink); outline-offset: 4px; }
+#dp-print .dp-castgrid { width: 100%; font-size: 13.5px; line-height: 1.25; }
+#dp-print .dp-castgrid th, #dp-print .dp-castgrid td { padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+#dp-print .dp-castgrid thead th { font-weight: 700; font-size: 12.5px; color: var(--muted); border-bottom: 1.5px solid var(--ink); }
+#dp-print .dp-castgrid tr { break-inside: avoid; }
+#dp-print .dp-castgrid tr.new-month td { border-top: 2px solid #6b7280; }
+#dp-print .dp-castgrid .d { width: 1%; white-space: nowrap; font-weight: 700; padding-left: 0; padding-right: 12px; font-variant-numeric: tabular-nums; }
+#dp-print .dp-castgrid .t { width: 1%; min-width: 11em; padding-right: 10px; }
+#dp-print .dp-castgrid .t small { display: block; font-size: .85em; color: var(--muted); }
+#dp-print .dp-castgrid .g { text-align: center; border-left: 1px solid var(--line); }
+#dp-print .dp-castgrid td.g { font-weight: 750; }
+#dp-print .dp-castgrid td.nm { font-weight: 400; font-size: .85em; }
+#dp-print .dp-castgrid .x { text-align: center; font-style: italic; border-left: 1px solid var(--line); background: var(--soft); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+/* viele Gruppen: Spalten schmaler, lange Namen umbrechen */
+#dp-print .dp-castgrid.many1 .g { padding: 5px 3px; }
+#dp-print .dp-castgrid.many1 thead th.g { font-size: 11px; }
+#dp-print .dp-castgrid.many2 .g { padding: 5px 2px; }
+#dp-print .dp-castgrid.many2 thead th.g { font-size: 9.5px; overflow-wrap: anywhere; }
+#dp-print .dp-castgrid.many1 .t, #dp-print .dp-castgrid.many2 .t { min-width: 9em; }
+#dp-print.paper-a5 .dp-castgrid.many1 thead th.g { font-size: 8.5px; }
+#dp-print.paper-a5 .dp-castgrid.many2 thead th.g { font-size: 7.5px; }
+#dp-print.paper-a5 .dp-castgrid { font-size: 10.5px; }
+#dp-print.paper-a5 .dp-castgrid thead th { font-size: 9.5px; }
+#dp-print.paper-a5 .dp-castgrid th, #dp-print.paper-a5 .dp-castgrid td { padding: 3px 4px; }
+#dp-print.paper-a5 .dp-castgrid .d { padding-left: 0; }
+#dp-print.paper-a5 .dp-cast-title { font-size: 15px; margin-bottom: 6px; }
+
+/* kurzes Blatt: der Nextcloud-Hintergrund darf unten nicht mitgedruckt werden */
+@media print {
+	html:has(#dp-print), body:has(#dp-print), body:has(#dp-print) #content, body:has(#dp-print) #content-vue, body:has(#dp-print) #dp-print { background: #fff none !important; background-image: none !important; box-shadow: none !important; }
+}
+/* Vorschau: grauer Grund bis ganz unten */
+@media screen { html:has(#dp-print) { background: #e5e7eb none !important; } #dp-print { min-height: 100vh; background: #e5e7eb; } }

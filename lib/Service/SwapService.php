@@ -140,7 +140,7 @@ class SwapService {
             return false;
         }
         $svc = $this->teams->service($sid);
-        return !empty($svc['fixedPositions']);
+        return !empty($svc['fixedPositions']) && ($svc['kind'][$pos - 1] ?? 0) !== ($svc['kind'][$op - 1] ?? -1);
     }
 
     /** Möglichkeiten für A, einen eigenen Dienst abzugeben bzw. zu tauschen. */

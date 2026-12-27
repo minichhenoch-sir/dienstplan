@@ -1,5 +1,14 @@
 # Änderungen
 
+## 1.7.0 – 2026-12-27
+- **Mehrere Personen pro Platz:** In den Einstellungen eines Dienstes steht bei jedem Platz die Personenzahl (z. B. „Ordner“ 3). In Karte, Kalender, Druck und Nextcloud-Kalender stehen die Namen in einer Zeile. Die Zahl lässt sich jederzeit ändern, bestehende Einteilungen bleiben.
+- **Feste Gruppen** (Mehr → Dienste → Feste Gruppen): Personen, die immer zusammen eingeteilt werden, wahlweise für einen bestimmten Platz. Kann jemand nicht, sucht die App nur für diese Person Ersatz.
+- **„Wer dient?“ drucken:** eigenes, schlichtes Blatt im Hochformat (A4 oder A5): Datum, Veranstaltung und je Gruppe eine Spalte mit X, auf Wunsch mit Namen. Texte wie „Samaritergruppe zu Besuch“ stehen quer in der Zeile, reine Hinweiszeilen über die ganze Breite. Zeitraum wählbar, Überschrift vor dem Drucken änderbar.
+- **Standard- und Sonderveranstaltungen:** je Reihe und je Termin einstellbar. Unter „Wer dient?“ stehen Standardveranstaltungen oben, Sonderveranstaltungen eingeklappt darunter. Vorgabe: Reihen sind Standard, Einzeltermine Sonder.
+- **„Wer dient?“:** Veranstaltungen lassen sich dort direkt anlegen, bearbeiten, löschen und mit einem Text versehen. Einzeltermine brauchen dafür keinen Dienst mehr.
+- **Behoben:** Wurde in den Dienst-Einstellungen ein Platz entfernt, der nicht der letzte war, rutschten die Einteilungen auf den falschen Platz.
+- **Behoben:** Unter kurzen Druckblättern wurde beim Drucken mit Hintergrundgrafiken der farbige Nextcloud-Hintergrund mitgedruckt.
+
 ## 1.6.0 – 2026-12-25
 - **Person hört auf:** Beim Entfernen aus einem Dienst und beim Ausschalten von „aktiv“ fragt die App, ob die künftigen Plätze der Person frei werden sollen oder die Einteilung bleibt. Frei gewordene Plätze stehen als „offen“ im Plan; die Person erfährt davon wie bei jeder Änderung erst auf Knopfdruck.
 - **Gelöschte Nextcloud-Konten:** Wird ein Konto gelöscht, werden seine künftigen Plätze frei, es verschwindet aus Diensten und Gruppen, und die Verantwortlichen bekommen eine Nachricht mit den freien Plätzen. Vergangene Dienste bleiben stehen.

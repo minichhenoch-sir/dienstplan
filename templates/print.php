@@ -3,7 +3,7 @@
 $cols = $_['columns'];
 $nCols = 2 + array_sum(array_map(fn ($c) => count($c['positions']), $cols));
 $multi = (bool)array_filter($cols, fn ($c) => count($c['positions']) > 1 || $c['positions'][0]['label'] !== '');
-$layouts = ['table' => 'Tabelle', 'weeks' => 'Wochen', 'calendar' => 'Kalender', 'people' => 'Je Person'];
+$layouts = ['table' => 'Tabelle', 'weeks' => 'Wochen', 'calendar' => 'Kalender', 'people' => 'Je Person', 'cast' => 'Wer dient?'];
 $names = function (array $cells): string {
     return implode(', ', array_map(fn ($c) => $c['name'] ?? 'offen', $cells));
 };
@@ -42,8 +42,8 @@ $margin = ['A3' => 15, 'A4' => 12, 'A5' => 9][$_['paper']] + ($_['layout'] === '
 		<div class="dp-pb-svcs dp-pb-pos" id="dp-print-pos" title="Nur bestimmte Plätze drucken">
 			<span>Plätze</span>
 			<?php foreach ($multiPos as $s): $ps = $_['posSel'][$s['id']] ?? null; $svcOn = !$_['sel'] || in_array($s['id'], $_['sel'], true); ?>
-				<?php foreach ($s['positions'] as $i => $pn): $on = $svcOn && ($ps === null || in_array($i + 1, $ps, true)); ?>
-					<label class="<?php p($on ? 'is-on' : ''); ?>" style="--svc: <?php p($s['posColors'][$i]); ?>" title="<?php p($s['name'] . ' · ' . $pn); ?>"><input type="checkbox" value="<?php p($s['id'] . ':' . ($i + 1)); ?>" data-sid="<?php p((string)$s['id']); ?>" <?php if ($on) { print_unescaped('checked'); } ?>><i></i><?php p($pn); ?></label>
+				<?php foreach ($s['positions'] as $pk): $pn = $pk['name']; $on = $svcOn && ($ps === null || in_array($pk['slots'][0], $ps, true)); ?>
+					<label class="<?php p($on ? 'is-on' : ''); ?>" style="--svc: <?php p($pk['color']); ?>" title="<?php p($s['name'] . ' · ' . $pn); ?>"><input type="checkbox" value="<?php p(implode(',', array_map(fn ($q) => $s['id'] . ':' . $q, $pk['slots']))); ?>" data-sid="<?php p((string)$s['id']); ?>" <?php if ($on) { print_unescaped('checked'); } ?>><i></i><?php p($pn); ?></label>
 				<?php endforeach; ?>
 			<?php endforeach; ?>
 		</div>
@@ -99,7 +99,9 @@ $margin = ['A3' => 15, 'A4' => 12, 'A5' => 9][$_['paper']] + ($_['layout'] === '
 							<?php foreach ($cols as $c): $x = $r['svc'][$c['id']] ?? null; foreach ($c['positions'] as $i => $pp): ?>
 								<?php if (!$x): ?>
 									<td class="c-pos na<?php p($i === 0 ? ' first' : ''); ?>"></td>
-								<?php else: $cell = $x['cells'][$pp['pos']]; ?>
+								<?php elseif (count($pp['slots']) > 1): ?>
+									<td class="c-pos many<?php p(($i === 0 ? ' first' : '') . ($x['draft'] ? ' draft' : '')); ?>"><?php foreach ($pp['slots'] as $k => $sp): $cell = $x['cells'][$sp]; if ($k) { p(', '); } ?><span class="<?php p(($isMe($cell) ? 'me' : '') . ($cell['name'] === null ? ' open' : '')); ?>"><?php p($cell['name'] ?? 'offen'); ?></span><?php endforeach; ?></td>
+								<?php else: $cell = $x['cells'][$pp['slots'][0]]; ?>
 									<td class="c-pos<?php p(($i === 0 ? ' first' : '') . ($x['draft'] ? ' draft' : '') . ($isMe($cell) ? ' me' : '') . ($cell['name'] === null ? ' open' : '')); ?>"><?php p($cell['name'] ?? 'offen'); ?></td>
 								<?php endif; ?>
 							<?php endforeach; endforeach; ?>

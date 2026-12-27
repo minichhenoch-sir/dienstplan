@@ -106,7 +106,37 @@ class TeamService {
             return $own;
         }
         $base = $svc['color'] ?: '#64748b';
-        return $pos <= 1 ? $base : self::shiftHue($base, [0, 40, -40, 80, -80, 120, -120, 180][min(7, $pos - 1)]);
+        $rank = self::kindRank($svc, $pos); // mehrere Personen auf demselben Platz = eine Farbe
+        return $rank < 1 ? $base : self::shiftHue($base, [0, 40, -40, 80, -80, 120, -120, 180][min(7, $rank)]);
+    }
+
+    /** Die wievielte Aufgabe des Dienstes ist dieser Platz? (0 = erste) */
+    public static function kindRank(array $svc, int $pos): int {
+        return (int)array_search($svc['kind'][$pos - 1] ?? 1, array_values(array_unique($svc['kind'])), true);
+    }
+
+    /** Aufgaben des Dienstes: erster Platz => alle Plätze, z. B. [1 => [1], 2 => [2, 3, 4]] */
+    public static function kinds(array $svc): array {
+        $out = [];
+        foreach ($svc['kind'] as $i => $k) {
+            $out[$k][] = $i + 1;
+        }
+        return $out;
+    }
+
+    /** Aufrück-Regeln je Platz (bei mehreren Personen: der erste rückt auf den ersten, der zweite auf den zweiten …) */
+    public static function slotRules(array $svc): array {
+        $kinds = self::kinds($svc);
+        $out = [];
+        foreach ($svc['rules'] ?? [] as $r) {
+            $to = $kinds[$svc['kind'][$r['to'] - 1]];
+            foreach ($kinds[$svc['kind'][$r['from'] - 1]] as $i => $f) {
+                if (isset($to[$i])) {
+                    $out[] = ['from' => $f, 'to' => $to[$i]];
+                }
+            }
+        }
+        return $out;
     }
 
     private static function shiftHue(string $hex, int $deg): string {
@@ -190,6 +220,6 @@ class TeamService {
             return 'Dienst';
         }
         $p = $svc['positions'][$pos - 1] ?? ('Platz ' . $pos);
-        return (count($svc['positions']) === 1 && mb_strtolower($p) === mb_strtolower($svc['name'])) ? $svc['name'] : $svc['name'] . ' · ' . $p;
+        return (count(array_unique($svc['kind'])) === 1 && mb_strtolower($p) === mb_strtolower($svc['name'])) ? $svc['name'] : $svc['name'] . ' · ' . $p;
     }
 }

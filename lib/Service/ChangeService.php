@@ -94,6 +94,12 @@ class ChangeService {
             while ($add && $del) {
                 $r = array_shift($add);
                 $o = array_shift($del);
+                if ($o['label'] === $r['label']) {
+                    if ($o['start'] !== $r['start']) {
+                        $lines[] = ['moved', 'Verschoben: ' . $this->text($r) . ' (vorher ' . $this->when($o) . ')', $r['start']];
+                    }
+                    continue; // anderer von mehreren gleichen Plätzen: für die Person ändert sich nichts
+                }
                 $lines[] = ['place', 'Anderer Platz: ' . $this->text($r) . ' (vorher „' . $o['label'] . '“' . ($o['start'] !== $r['start'] ? ', ' . $this->when($o) : '') . ')', $r['start']];
             }
             foreach ($add as $r) {

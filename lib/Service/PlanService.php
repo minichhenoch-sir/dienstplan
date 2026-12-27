@@ -210,7 +210,7 @@ class PlanService {
     /** Prüf-Planer eines Dienstes (ohne Fairness-Verlauf) für Hinweise. */
     private function checker(int $sid, Availability $avail): ?Planner {
         $svc = $this->teams->service($sid);
-        return $svc ? new Planner($svc, $this->teams->activeMembers($sid), $this->store->pairs($sid), $avail, new PlanContext(), $this->settings->timezone()) : null;
+        return $svc ? new Planner($svc, $this->teams->activeMembers($sid), $this->store->pairs($sid), $avail, new PlanContext(), $this->settings->timezone(), $this->store->teams($sid)) : null;
     }
 
     /**
@@ -228,6 +228,19 @@ class PlanService {
         $everyone = array_keys($this->teams->everyone());
         $avail = $managed ? $this->availability($everyone, $from, $to) : null;
         $checkers = [];
+        // wer hat zur selben Zeit einen anderen Dienst? (dann ist die feste Gruppe zu Recht getrennt)
+        $elsewhere = function (array $ev, int $sid) use ($events, $assign): array {
+            $out = [];
+            foreach ($ev['allweek'] ? [] : $events as $o) {
+                if (!$o['allweek'] && !$o['cancelled'] && $o['start'] < $ev['end'] && $o['end'] > $ev['start']) {
+                    foreach ($assign[$o['id']] ?? [] as $s => $a) {
+                        $out = $o['id'] === $ev['id'] && $s === $sid ? $out : array_merge($out, array_values($a));
+                    }
+                }
+            }
+            return $out;
+        };
+        $seriesSpecial = array_column($this->store->series(), 'special', 'id');
         $name = $this->name();
         $out = [];
         $tz = $this->settings->timezone();
@@ -251,7 +264,7 @@ class PlanService {
                         $w[] = 'Nicht vollständig besetzt.';
                     }
                     $checkers[$sid] ??= $this->checker($sid, $avail);
-                    $w = array_merge($w, $checkers[$sid]->ruleViolations($a, $name));
+                    $w = array_merge($w, $checkers[$sid]->ruleViolations($a, $name), $checkers[$sid]->splitTeams($a, $ev, $name, $elsewhere($ev, $sid)));
                     foreach ($a as $u) {
                         if (!$this->teams->isMember($u, $sid)) {
                             $w[] = $name($u) . ' gehört nicht (mehr) zu diesem Dienst.';
@@ -273,9 +286,10 @@ class PlanService {
                 $occKey = $svc['period'] === 'week' ? 'w' . (new \DateTimeImmutable('@' . $ev['start']))->setTimezone($tz)->format('o-W') : 'e' . $ev['id'];
                 $prev = $prevOcc[$sid] ?? null;
                 if ($canManage && !$ev['cancelled'] && $ev['end'] > time() && $svc['rules'] && $prev && $prev['key'] !== $occKey) {
-                    foreach ($svc['rules'] as $r) {
+                    foreach (TeamService::slotRules($svc) as $r) {
                         $u = $prev['slots'][$r['from']] ?? null;
-                        if ($u !== null && ($a[$r['to']] ?? null) !== $u) {
+                        $at = $u === null ? false : array_search($u, $a, true);
+                        if ($u !== null && ($at === false || $svc['kind'][$at - 1] !== $svc['kind'][$r['to'] - 1])) {
                             $w[] = 'Aufrücken: ' . $name($u) . ' war am ' . (new \DateTimeImmutable('@' . $prev['start']))->setTimezone($tz)->format('d.m.') . ' „'
                                 . ($svc['positions'][$r['from'] - 1] ?? '') . '“ und wäre jetzt „' . ($svc['positions'][$r['to'] - 1] ?? '') . '“ dran.';
                         }
@@ -307,6 +321,8 @@ class PlanService {
             }
             usort($parts, fn ($x, $y) => array_search($x['service'], array_keys($this->teams->services()), true) <=> array_search($y['service'], array_keys($this->teams->services()), true));
             unset($ev['svc']);
+            // Einzeltermine sind Sonderveranstaltungen, Termine einer Reihe richten sich nach ihr – außer es ist anders eingestellt
+            $ev['special'] ??= $ev['series'] === null || ($seriesSpecial[$ev['series']] ?? false);
             $ev['parts'] = $parts;
             $ev['cast'] = $casts[$ev['id']] ?? [];
             $out[] = $ev;
@@ -316,7 +332,7 @@ class PlanService {
 
     /** Planer für einen Dienst mit Fairness-Verlauf. */
     private function planner(array $svc, int $from, Availability $avail, PlanContext $ctx, array $history): Planner {
-        $p = new Planner($svc, $this->teams->activeMembers($svc['id']), $this->store->pairs($svc['id']), $avail, $ctx, $this->settings->timezone());
+        $p = new Planner($svc, $this->teams->activeMembers($svc['id']), $this->store->pairs($svc['id']), $avail, $ctx, $this->settings->timezone(), $this->store->teams($svc['id']));
         $p->addHistory(array_values(array_filter($history, fn ($r) => (int)$r['service_id'] === $svc['id'])));
         return $p;
     }

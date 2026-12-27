@@ -31,6 +31,8 @@ return [
         ['name' => 'api#saveTurnus', 'url' => '/api/members/turnus', 'verb' => 'POST'],
         ['name' => 'api#addPair', 'url' => '/api/pairs', 'verb' => 'POST'],
         ['name' => 'api#deletePair', 'url' => '/api/pairs/{id}', 'verb' => 'DELETE'],
+        ['name' => 'api#saveTeam', 'url' => '/api/teams', 'verb' => 'POST'],
+        ['name' => 'api#deleteTeam', 'url' => '/api/teams/{id}', 'verb' => 'DELETE'],
         ['name' => 'api#users', 'url' => '/api/users', 'verb' => 'GET'],
         ['name' => 'api#savePerson', 'url' => '/api/persons', 'verb' => 'POST'],
         ['name' => 'api#personAccess', 'url' => '/api/persons/access', 'verb' => 'POST'],

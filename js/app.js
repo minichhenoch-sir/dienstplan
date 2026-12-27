@@ -149,14 +149,31 @@
 		return '#' + [r1, g1, b1].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('')
 	}
 	const autoSlotColor = (base, p) => (p <= 1 || !/^#[0-9a-f]{6}$/i.test(base) ? base : shiftHue(base, HUE_STEPS[Math.min(7, p - 1)]))
-	const slotColor = (sid, p) => { const s = svcById(sid); return (s && (s.posColors || [])[p - 1]) || autoSlotColor(svcColor(sid), p) }
+	/** Aufgaben eines Dienstes; mehrere Personen auf demselben Platz (z. B. 3 Ordner) sind zusammengefasst: [{name, slots: [2, 3, 4]}] */
+	function kindsOf(s) {
+		const out = []
+		;((s || {}).positions || []).forEach((name, i) => { const l = out[out.length - 1]; if (l && l.name === name) l.slots.push(i + 1); else out.push({ name, slots: [i + 1] }) })
+		return out
+	}
+	const slotColor = (sid, p) => { const s = svcById(sid); return (s && (s.posColors || [])[p - 1]) || autoSlotColor(svcColor(sid), 1 + Math.max(0, kindsOf(s).findIndex((k) => k.slots.includes(p)))) }
+	/** „3× Ordner“ bzw. nur „Mischpult“ */
+	const kindLabel = (k) => (k.slots.length > 1 ? `${k.slots.length}× ${k.name}` : k.name)
+	/** Auswahl „welche Plätze tauschen?“ – Plätze mit derselben Aufgabe untereinander zu tauschen ändert nichts. → [a, b] oder null */
+	async function chooseSwap(s, a) {
+		const ks = kindsOf(s), opts = []
+		const lab = (k, p) => k.name + (k.slots.length > 1 ? ` (${a[p] ? nameOf(a[p]) : 'offen'})` : '')
+		ks.forEach((x, i) => ks.slice(i + 1).forEach((y) => x.slots.forEach((p) => y.slots.forEach((q) => { if (a[p] || a[q]) opts.push([`${p}-${q}`, `${lab(x, p)} ↔ ${lab(y, q)}`]) }))))
+		if (opts.length === 1) return opts[0][0].split('-').map(Number)
+		const v = opts.length ? await choose('Plätze tauschen', `${s.name} – welche Plätze?`, opts) : null
+		return v ? v.split('-').map(Number) : null
+	}
 	const posName = (sid, p) => { const s = svcById(sid); return s ? (s.positions[p - 1] || 'Platz ' + p) : 'Platz ' + p }
 	/** „Technik · Ton“ bzw. nur „Klavier“, wenn der Dienst nur einen gleichnamigen Platz hat */
 	function slotLabel(sid, p) {
 		const s = svcById(sid)
 		if (!s) return 'Dienst'
 		const n = posName(sid, p)
-		return s.positions.length === 1 && n.toLowerCase() === s.name.toLowerCase() ? s.name : `${s.name} · ${n}`
+		return kindsOf(s).length === 1 && n.toLowerCase() === s.name.toLowerCase() ? s.name : `${s.name} · ${n}`
 	}
 	const nameOf = (uid) => (B && B.state.people && B.state.people[uid]) || uid
 	/**
@@ -193,13 +210,13 @@
 		return names.map((n, i) => {
 			for (let k = 2; k <= n.length; k++) {
 				const a = n.slice(0, k)
-				if (!names.some((o, j) => j !== i && o.slice(0, k) === a)) return a[0].toUpperCase() + a.slice(1)
+				if (!names.some((o) => o !== n && o.slice(0, k) === a)) return a[0].toUpperCase() + a.slice(1)
 			}
 			return n + (i + 1)
 		})
 	}
 	/** „To Mi“ – bei Diensten mit nur einem Platz nur „To“ */
-	const slotAbbr = (id, pos) => { const s = svcById(id) || { positions: [] }; return s.positions.length > 1 ? svcAbbr(id) + ' ' + posAbbrs(id)[pos - 1] : svcAbbr(id) }
+	const slotAbbr = (id, pos) => { const s = svcById(id) || { positions: [] }; return kindsOf(s).length > 1 ? svcAbbr(id) + ' ' + posAbbrs(id)[pos - 1] : svcAbbr(id) }
 
 	// zugeklappte Dienste in Liste und Tagesliste: ui.foldAll = Grundzustand, foldEx = einzeln umgeschaltete Blöcke
 	const foldEx = new Set()
@@ -810,14 +827,41 @@
 	/** Mehr → Wer dient?: alle kommenden Termine untereinander, Gruppe antippen genügt */
 	const castQueue = {} // je Termin: Speichern der Reihe nach
 	let castTimer = null
+	const ICON_EDIT = 'M3 17.2V21h3.8L17.8 10 14 6.2 3 17.2zM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0L15.2 5 19 8.8 20.7 7z'
+	const ICON_TRASH = 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z'
+	/** Neu laden, aber nicht mitten in einer Eingabe */
+	const softRefresh = () => { const el = document.activeElement; if (el && el.closest && el.closest('.dp-castnote, .dp-castpick') && el.tagName === 'INPUT') { clearTimeout(castTimer); castTimer = setTimeout(softRefresh, 1500) } else refresh(true) }
+	/** Text zu einem Termin, z. B. „Samaritergruppe zu Besuch“ – antippen, schreiben, fertig */
+	function noteLine(ev) {
+		const box = h('div', { class: 'dp-castnote' })
+		const draw = (edit) => {
+			if (!edit) { box.dpFill(h('button', { type: 'button', class: 'dp-link', disabled: !online, onclick: () => draw(true) }, ev.note ? '„' + ev.note + '“' : '+ Text')); return }
+			const inp = h('input', { type: 'text', maxlength: 500, value: ev.note || '', placeholder: 'z. B. Samaritergruppe zu Besuch' })
+			let done = false
+			const save = async () => {
+				if (done) return
+				done = true
+				const v = inp.value.trim(), old = ev.note || ''
+				ev.note = v; draw(false)
+				if (v === old) return
+				try { await api('POST', '/events', { id: ev.id, note: v }); softRefresh() } catch (e) { ev.note = old; draw(false); toast(e.message, true) }
+			}
+			inp.addEventListener('blur', save)
+			inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save() } else if (e.key === 'Escape') { done = true; draw(false) } })
+			box.dpFill(inp); inp.focus()
+		}
+		draw(false)
+		return box
+	}
 	function moreCast() {
 		const groups = castGroups()
 		const now = Date.now() / 1000
 		const all = allEvents(true).filter((e) => !e.cancelled && !e.allweek && e.end > now)
-		const titles = [...new Set(all.map((e) => e.title))]
+		const std = all.filter((e) => !e.special), extra = all.filter((e) => e.special)
+		const titles = [...new Set(std.map((e) => e.title))]
 		if (ui.castTitle === undefined) ui.castTitle = titles.find((t) => /gottesdienst/i.test(t)) || ''
 		if (ui.castTitle && !titles.includes(ui.castTitle)) ui.castTitle = ''
-		const evs = all.filter((e) => !ui.castTitle || e.title === ui.castTitle)
+		const evs = std.filter((e) => !ui.castTitle || e.title === ui.castTitle)
 		const n = ui.castMore || 12
 		const saveCast = (ev, val) => {
 			// Anzeige sofort anpassen, im Hintergrund speichern
@@ -826,23 +870,28 @@
 			clearTimeout(castTimer)
 			castQueue[ev.id] = (castQueue[ev.id] || Promise.resolve()).then(() => api('POST', '/cast', Object.assign({ eventId: ev.id }, val))).then((r) => {
 				if (r.conflicts.length && !r.conflicts.some((x) => canSvc(x.service))) toast(castInformed(r.conflicts))
-				clearTimeout(castTimer); castTimer = setTimeout(() => refresh(true), 900)
+				clearTimeout(castTimer); castTimer = setTimeout(softRefresh, 900)
 			}).catch((e) => { toast(e.message, true); refresh(true) })
 		}
-		const row = (ev) => {
+		const row = (ev, withTitle) => {
 			const pick = castPicker(ev, (val) => saveCast(ev, val))
 			const freed = (ev.parts || []).flatMap((p) => (p.warnings || []).filter((w) => / – bitte ersetzen\.$/.test(w)))
-			return h('li', { class: 'dp-castrow' }, h('div', { class: 'dp-castwhen' }, h('strong', {}, fmtDay(ev.start)), ' ', fmtTime(ev.start), ui.castTitle ? null : h('div', { class: 'dp-hint' }, ev.title)),
-				h('div', { class: 'dp-grow' }, pick.el,
-					freed.length ? h('div', { class: 'dp-castwarn' }, h('span', { class: 'dp-grow' }, '⚠ ' + freed.join(' ')), btn('Automatisch ersetzen', () => castFix(ev.id), 'is-small')) : null))
+			return h('li', { class: 'dp-castrow' }, h('div', { class: 'dp-castwhen' }, h('strong', {}, fmtDay(ev.start)), ' ', fmtTime(ev.start), withTitle ? h('div', { class: 'dp-casttitle' }, ev.title) : null),
+				h('div', { class: 'dp-grow' }, ev.line ? h('div', { class: 'dp-hint' }, 'Hinweiszeile') : pick.el, isLead() ? noteLine(ev) : ev.note ? h('div', { class: 'dp-hint' }, ev.note) : null,
+					freed.length ? h('div', { class: 'dp-castwarn' }, h('span', { class: 'dp-grow' }, '⚠ ' + freed.join(' ')), btn('Automatisch ersetzen', () => castFix(ev.id), 'is-small')) : null),
+				isLead() ? h('span', { class: 'dp-castact' }, h('button', { class: 'dp-icon-btn', title: 'Veranstaltung bearbeiten', 'aria-label': `${ev.title}, ${fmtDay(ev.start)} bearbeiten`, disabled: !online, onclick: () => eventSheet(ev) }, svg(ICON_EDIT, 17)),
+					h('button', { class: 'dp-icon-btn', title: 'Veranstaltung löschen', 'aria-label': `${ev.title}, ${fmtDay(ev.start)} löschen`, disabled: !online, onclick: () => removeEvent(ev) }, svg(ICON_TRASH, 17))) : null)
 		}
 		const suggest = ['Chor', 'Kinderchor', 'Posaunen', 'Kinderstunde'].filter((x) => !groups.find((g) => g.name.toLowerCase() === x.toLowerCase()))
 		return [
-			h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Wer dient?')),
+			h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Wer dient?'), h('span', { class: 'dp-row' }, btn('Drucken', () => printCast(todayIso(), isoAddMonths(todayIso(), 3)), 'is-small is-ghost', { offlineOk: false }),
+				isLead() ? btn('+ Veranstaltung', () => eventSheet(null), 'is-small') : null)),
 				h('p', { class: 'dp-hint' }, castMode() === 'own' ? 'Trage hier ein, wann deine Gruppe dient – antippen genügt, wird sofort gespeichert.' : groups.length ? 'Gruppe antippen – wird sofort gespeichert. Dirigenten (und auf Wunsch die Mitglieder) werden zu dieser Zeit für nichts anderes eingeteilt.' : 'Lege zuerst unten die Gruppen an, z. B. Chor oder Kinderchor. Danach tippst du sie hier bei jedem Termin nur noch an.'),
 				titles.length > 1 ? h('div', { class: 'dp-chips dp-casttitles' }, ...['', ...titles].slice(0, 9).map((t) => h('button', { type: 'button', class: 'dp-chipbtn' + (ui.castTitle === t ? ' is-on' : ''), onclick: () => { ui.castTitle = t; renderView() } }, t || 'Alle Termine'))) : null,
-				evs.length ? h('ul', { class: 'dp-list dp-castlist' }, ...evs.slice(0, n).map(row)) : h('p', { class: 'dp-hint' }, 'Keine kommenden Termine.'),
+				evs.length ? h('ul', { class: 'dp-list dp-castlist' }, ...evs.slice(0, n).map((e) => row(e, !ui.castTitle))) : h('p', { class: 'dp-hint' }, 'Keine kommenden Standardveranstaltungen.'),
 				evs.length > n ? h('div', { class: 'dp-row-start' }, btn(`${Math.min(12, evs.length - n)} weitere zeigen`, () => { ui.castMore = n + 12; renderView() }, 'is-small')) : null),
+			extra.length ? h('details', { class: 'dp-card dp-castextra', open: !!ui.castExtra, ontoggle: (e) => { ui.castExtra = e.currentTarget.open } }, h('summary', {}, `Sonderveranstaltungen (${extra.length})`),
+				h('ul', { class: 'dp-list dp-castlist' }, ...extra.map((e) => row(e, true)))) : null,
 			!isLead() ? null : h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Gruppen'), btn('+ Neue Gruppe', () => groupSheet(null), 'is-small is-primary')),
 				groups.length ? h('ul', { class: 'dp-list' }, ...groups.map((g) => h('li', {}, h('i', { class: 'dp-dot', style: { background: castColor(g.id) } }),
 					h('span', { class: 'dp-grow' }, h('strong', {}, g.name), h('div', { class: 'dp-hint' }, (g.leaders.length ? 'Leitung: ' + g.leaders.map(nameOf).join(', ') : 'Noch niemand als Leitung eingetragen')
@@ -907,8 +956,29 @@
 			const s = svcById(part.service)
 			if (!s) return null
 			const a = assignOf(part)
-			const slots = s.positions.map((pname, i) => {
-				const p = i + 1
+			const kinds = kindsOf(s), multi = kinds.length > 1
+			// mehrere Personen auf einem Platz: alle Namen in einer Zeile, jeder einzeln antippbar
+			const manyRow = (k) => {
+				const mineP = k.slots.find((p) => a[p] === me())
+				const canEdit = s.canManage && future && !ev.cancelled
+				const acts = []
+				if (!ev.cancelled && future) {
+					if (mineP && part.published) acts.push(btn('Tauschen …', () => swapSheet(ev, s.id, mineP), 'is-small'))
+					const so = !mineP && B.swaps.openSlots.find((x) => x.eventId === ev.id && x.serviceId === s.id && k.slots.includes(x.position) && !(x.problems || []).length)
+					if (so) acts.push(btn('Übernehmen', () => act(() => api('POST', `/swaps/${so.id}/take`, {}), 'Dienst übernommen'), 'is-small is-primary'))
+				}
+				return h('div', { class: 'dp-slot is-many' + (mineP ? ' is-me' : '') + (k.slots.some((p) => !a[p]) ? ' is-empty' : '') },
+					h('span', { class: 'dp-pos', style: { '--dp-svc': slotColor(s.id, k.slots[0]) } }, k.name),
+					h('span', { class: 'dp-names' }, ...k.slots.map((p) => {
+						const uid = a[p]
+						const txt = uid ? (uid === me() ? nameOf(uid) + ' (du)' : nameOf(uid)) : (open.has(slotKey(ev.id, s.id, p)) ? 'Ersatz gesucht' : 'offen')
+						const cls = 'dp-nm' + (uid ? '' : ' is-open') + (uid === me() ? ' is-me' : '')
+						return canEdit ? h('button', { class: cls, title: uid ? 'Antippen: andere Person wählen' : 'Antippen: Person wählen', disabled: !online, onclick: () => candidateSheet(ev, s.id, p, uid) }, txt) : h('span', { class: cls }, txt)
+					})),
+					h('span', { class: 'dp-slot-act' }, ...acts))
+			}
+			const slots = kinds.flatMap((k) => (k.slots.length > 1 ? [manyRow(k)] : k.slots.map((p) => {
+				const pname = k.name
 				const uid = a[p]
 				const searching = !uid && open.has(slotKey(ev.id, s.id, p))
 				const mineSlot = uid === me()
@@ -920,7 +990,7 @@
 					if (s.canManage) actions.push(btn(uid ? 'Ändern' : 'Besetzen', () => candidateSheet(ev, s.id, p, uid), 'is-small is-ghost'))
 				}
 				const row = h('div', { class: 'dp-slot' + (mineSlot ? ' is-me' : '') + (!uid ? ' is-empty' : '') + (searching ? ' is-searching' : '') },
-					h('span', { class: 'dp-pos', style: { '--dp-svc': slotColor(s.id, p) } }, s.positions.length > 1 ? pname : s.name),
+					h('span', { class: 'dp-pos', style: { '--dp-svc': slotColor(s.id, p) } }, multi ? pname : s.name),
 					h('span', { class: 'dp-slot-name' }, uid ? nameOf(uid) : (searching ? 'Ersatz gesucht' : 'offen'), mineSlot ? h('span', { class: 'dp-you' }, 'du') : null),
 					h('span', { class: 'dp-slot-act' }, ...actions))
 				// am Rechner: Namen auf einen anderen Platz desselben Dienstes ziehen = tauschen
@@ -938,17 +1008,11 @@
 					})
 				}
 				return row
-			})
-			const canSwap = s.canManage && future && !ev.cancelled && s.positions.length > 1 && Object.keys(a).length && !s.fixedPositions
+			})))
+			const canSwap = s.canManage && future && !ev.cancelled && multi && Object.keys(a).length && !s.fixedPositions
 			const swapBtn = canSwap ? h('button', { class: 'dp-btn is-small is-ghost dp-swapbtn', title: 'Plätze tauschen', disabled: !online, onclick: async () => {
-				let pair = [1, 2]
-				if (s.positions.length > 2) {
-					const opts = []
-					for (let i = 1; i <= s.positions.length; i++) for (let j = i + 1; j <= s.positions.length; j++) opts.push([`${i}-${j}`, `${s.positions[i - 1]} ↔ ${s.positions[j - 1]}`])
-					const v = await choose('Plätze tauschen', `${s.name} – welche Plätze?`, opts)
-					if (!v) return
-					pair = v.split('-').map(Number)
-				}
+				const pair = await chooseSwap(s, a)
+				if (!pair) return
 				act(() => api('POST', '/assign/swap', { eventId: ev.id, serviceId: s.id, a: pair[0], b: pair[1] }), 'Plätze getauscht')
 			} }, '⇅ Plätze tauschen') : null
 			const showHead = s.positions.length > 1 || !part.published || (ev.parts || []).length > 1
@@ -961,7 +1025,7 @@
 				const toggle = () => setFold(key, !folded)
 				const names = h('span', { class: 'dp-fold-names', title: 'Doppelklick: Kürzel ⇄ volle Namen' }, ...s.positions.map((pname, i) => {
 					const uid = a[i + 1]
-					const label = s.positions.length > 1 ? pname + ': ' : ''
+					const label = multi ? pname + ': ' : ''
 					if (!uid) {
 						const searching = open.has(slotKey(ev.id, s.id, i + 1))
 						return h('button', { class: 'dp-fn is-open', title: label + (searching ? 'Ersatz gesucht' : 'offen') + ' – antippen zum Aufklappen', onclick: expand }, searching ? 'Ersatz gesucht' : 'offen')
@@ -1118,7 +1182,8 @@
 		const line = (p) => {
 			const sv = svcById(p.service) || { name: '?', positions: [] }
 			const a = assignOf(p)
-			const who = sv.positions.map((pn, i) => (sv.positions.length > 1 ? pn + ': ' : '') + (a[i + 1] ? nameOf(a[i + 1]) : 'offen')).join(' · ')
+			const ks = kindsOf(sv)
+			const who = ks.map((k) => (ks.length > 1 ? k.name + ': ' : '') + k.slots.map((p) => (a[p] ? nameOf(a[p]) : 'offen')).join(', ')).join(' · ')
 			return h('div', { class: 'dp-draftbar-line' }, h('i', { class: 'dp-dot', style: { background: svcColor(p.service) } }), h('strong', {}, sv.name), ' ', who,
 				p.published ? h('span', { class: 'dp-tag dp-tag-ok' }, '✓') : null,
 				(p.warnings || []).length ? h('div', { class: 'dp-hint dp-draftbar-warn' }, p.warnings.join(' ')) : null)
@@ -1168,7 +1233,7 @@
 		}
 		// Pixel je Stunde: so groß, dass in jedem Block Titel, Zeit und alle Namen Platz haben (wie viel Zeilen braucht der Termin?)
 		const perSlot = days.length > 1 || compact // je Platz eine Zeile (Woche, Handy); Tag am Rechner: je Dienst eine Zeile
-		const lineCount = (e) => 2 + partsOf(e).reduce((n, p) => n + (perSlot ? ((svcById(p.service) || { positions: [1] }).positions.length) : 1), 0)
+		const lineCount = (e) => 2 + partsOf(e).reduce((n, p) => n + (perSlot ? (kindsOf(svcById(p.service)).length || 1) : 1), 0)
 		const lh = perSlot ? 16 : 19
 		const detailed = !compact || days.length === 1
 		const needPx = (e) => (detailed ? lineCount(e) * lh + 10 : 0)
@@ -1232,19 +1297,20 @@
 					// wer macht was: je Platz Name + Aufgabe (Woche: eine Zeile je Platz, Tag: Dienst mit allen Plätzen in einer Zeile)
 					const s = svcById(p.service) || { name: '', positions: [] }
 					const a = assignOf(p)
-					const one = s.positions.length === 1
-					const slot = (pn, i) => {
-						const u = a[i + 1]
-						const nm = u ? (u === me() ? 'du' : nameOf(u)) : 'offen'
-						const role = one ? s.name : pn
-						return h('span', { class: 'dp-tg-slot' + (u ? '' : ' is-open') + (u === me() ? ' is-me' : ''), style: one ? null : { '--dp-svc': slotColor(p.service, i + 1) } },
+					const ks = kindsOf(s)
+					const one = ks.length === 1
+					const slot = (k) => {
+						const us = k.slots.map((q) => a[q])
+						const nm = us.map((u) => (u ? (u === me() ? 'du' : nameOf(u)) : 'offen')).join(', ')
+						const role = one ? s.name : k.name
+						return h('span', { class: 'dp-tg-slot' + (us.every(Boolean) ? '' : ' is-open') + (us.includes(me()) ? ' is-me' : ''), title: `${role}: ${nm}`, style: one ? null : { '--dp-svc': slotColor(p.service, k.slots[0]) } },
 							h('span', { class: 'r' }, role), h('span', { class: 'n' }, nm))
 					}
 					if (!perSlot) {
 						return h('span', { class: 'dp-tg-part', style: { '--dp-svc': svcColor(p.service) } },
-							!one ? h('span', { class: 'dp-tg-svc' }, s.name) : null, ...s.positions.map(slot))
+							!one ? h('span', { class: 'dp-tg-svc' }, s.name) : null, ...ks.map(slot))
 					}
-					return s.positions.map((pn, i) => h('span', { class: 'dp-tg-line', style: { '--dp-svc': slotColor(p.service, i + 1) } }, slot(pn, i)))
+					return ks.map((k) => h('span', { class: 'dp-tg-line', style: { '--dp-svc': slotColor(p.service, k.slots[0]) } }, slot(k)))
 				}).flat()))
 			})
 			const nowLine = iso === nowIso && nowMin >= from * 60 && nowMin <= to * 60 ? h('div', { class: 'dp-tg-now', style: { top: (nowMin - from * 60) / 60 * H + 'px' } }) : null
@@ -1610,7 +1676,7 @@
 			const next = mine[0]
 			if (next) {
 				const s = svcById(next.part.service)
-				const others = Object.entries(assignOf(next.part)).filter(([p]) => +p !== next.pos).map(([p, u]) => nameOf(u) + (s.positions.length > 1 ? ` (${posName(s.id, +p)})` : ''))
+				const others = Object.entries(assignOf(next.part)).filter(([p]) => +p !== next.pos).map(([p, u]) => nameOf(u) + (kindsOf(s).length > 1 ? ` (${posName(s.id, +p)})` : ''))
 				out.push(h('section', { class: 'dp-hero', style: { '--dp-series': svcColor(s.id) } },
 					h('div', { class: 'dp-hero-k' }, 'Nächster Dienst · ', relDays(next.ev.start)),
 					h('div', { class: 'dp-hero-t' }, next.ev.title),
@@ -1965,6 +2031,7 @@
 		const note = h('input', { type: 'text', value: ev.note || '', placeholder: 'optional' })
 		linkTimes(st, en)
 		const week = h('input', { type: 'checkbox', checked: !!ev.allweek })
+		const special = specialSelect(isNew ? 1 : ev.line ? 2 : ev.special ? 1 : 0, true)
 		const fCastRef = { el: null }
 		const fSt = field('Beginn', st), fEn = field('Ende', en)
 		const fDate = field(ev.allweek ? 'Woche ab (Montag)' : 'Datum', date)
@@ -1983,11 +2050,11 @@
 		const pick = servicePicker(isNew ? (svcAll() ? services().map((s) => s.id) : ui.svcs.slice()).filter((id) => preset.allweek || !isWeekSvc(id)) : current)
 		// neuer Termin: nur anlegen – oder anlegen, gleich einteilen und im Kalender ansehen (Leiste mit „Freigeben“)
 		const createEvent = async (withPlan) => {
-			const body = { id: 0, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), scope: 'one' }
+			const body = { id: 0, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), special: +special.value, scope: 'one' }
 			const r = await act(async () => { const x = await api('POST', '/events', body); await saveCastOf(x.id); return x }, withPlan ? null : 'Angelegt')
 			if (!r) return
 			closeSheet()
-			if (!withPlan) return
+			if (!withPlan || !body.services.length) return
 			const p = await act(() => api('POST', '/plan/propose', { from: date.value, to: date.value, services: body.services, events: [r.id], keepManual: true }), 'Angelegt – Vorschlag erstellt')
 			if (!p) { toast('Termin angelegt, aber kein Vorschlag möglich – bitte unter „Planen“ einteilen.', true); return }
 			ui.draft = r.id; ui.draftScroll = true
@@ -1996,11 +2063,12 @@
 		}
 		openSheet(isNew ? 'Einzelnen Termin anlegen' : 'Termin bearbeiten',
 			h('div', { class: 'dp-form' }, field('Titel', title, 'is-wide'),
-				fDate, fSt, fEn, field('Hinweis', note, 'is-wide'),
+				fDate, fSt, fEn, field('Hinweis bzw. Text (steht im Druck quer in der Zeile)', note, 'is-wide'),
 				fCast,
-				h('div', { class: 'dp-field is-wide' }, h('span', {}, 'Welche Dienste werden gebraucht?'), pick.el)),
+				h('div', { class: 'dp-field is-wide' }, h('span', {}, 'Welche Dienste werden gebraucht? (keiner = nur für „Wer dient?“)'), pick.el)),
 			!isNew ? h('p', { class: 'dp-hint' }, 'Wird ein Dienst abgewählt, geht dessen Einteilung für diesen Termin verloren.') : null,
-			h('details', { class: 'dp-more-opts', open: !!ev.allweek || !!preset.allweek }, h('summary', {}, 'Weitere Optionen (ganze Woche, Farbe)'),
+			h('details', { class: 'dp-more-opts', open: !!ev.allweek || !!preset.allweek }, h('summary', {}, 'Weitere Optionen (Standard/Sonder, ganze Woche, Farbe)'),
+				h('div', { class: 'dp-form' }, field('Unter „Wer dient?“', special, 'is-wide')),
 				h('label', { class: 'dp-switch' }, week, h('span', {}, 'Ganze Woche (Mo–So, ohne Uhrzeit) – z. B. Wochendienst')),
 				h('div', { class: 'dp-field is-wide' }, h('span', {}, ev.series !== null ? 'Farbe („A“ = Farbe des regelmäßigen Termins)' : 'Farbe'), col.el)),
 			h('div', { class: 'dp-row-end' },
@@ -2010,11 +2078,12 @@
 				isNew ? btn('Anlegen + Vorschlag', () => createEvent(true), 'is-primary', { title: 'Termin anlegen, gleich einteilen (Entwurf) und im Kalender ansehen – dann freigeben' }) : null,
 				isNew ? null : btn('Speichern', async () => {
 					const body = { id: ev.id, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), scope: 'one' }
+					if (+special.value !== (ev.line ? 2 : ev.special ? 1 : 0)) body.special = +special.value
 					// Termin aus einer Reihe: fragen, für welche Termine die Änderung gilt (wie in Outlook)
 					if (!isNew && ev.series !== null) {
 						const same = (a, b) => JSON.stringify(a.slice().sort()) === JSON.stringify(b.slice().sort())
 						const changed = title.value !== ev.title || date.value !== d || (!ev.allweek && (st.value !== fmtTime(ev.start) || en.value !== fmtTime(ev.end)))
-							|| (col.get() || null) !== (ev.color || null) || !same(pick.get(), current)
+							|| (col.get() || null) !== (ev.color || null) || !same(pick.get(), current) || body.special !== undefined
 						if (changed) {
 							const moved = date.value !== d
 							const scope = await choose('Regelmäßigen Termin ändern', `„${ev.title}“ gehört zu einer Reihe. Für welche Termine soll die Änderung gelten?` + (moved ? ' Ein anderes Datum verschiebt bei mehreren Terminen jeden um gleich viele Tage.' : ''),
@@ -2129,8 +2198,8 @@
 		panel.append(footEl)
 		const sel = new Set(sids.map(Number))
 		// Plätze auswählen (z. B. bei Tontechnik nur „Aufnahme“) – leer = alle Plätze; gemerkt
-		const posSel = new Set((ui.ovPos || []).filter((k) => sel.has(+k.split(':')[0]) && (svcById(+k.split(':')[0]) || { positions: [] }).positions.length > 1))
-		const posOn = (sid, pos) => { const s = svcById(sid) || { positions: [] }; if (s.positions.length < 2) return true; const any = [...posSel].some((k) => +k.split(':')[0] === +sid); return !any || posSel.has(sid + ':' + pos) }
+		const posSel = new Set((ui.ovPos || []).filter((k) => sel.has(+k.split(':')[0]) && kindsOf(svcById(+k.split(':')[0])).length > 1))
+		const posOn = (sid, pos) => { if (kindsOf(svcById(sid)).length < 2) return true; const any = [...posSel].some((k) => +k.split(':')[0] === +sid); return !any || posSel.has(sid + ':' + pos) }
 		const posList = (p) => (svcById(p.service) || { positions: [] }).positions.map((_, i) => i + 1).filter((pos) => posOn(p.service, pos))
 		let events = []
 		const reopen = async () => { await planOverview(from, to, sids, null); refresh(true) }
@@ -2147,11 +2216,11 @@
 			const s = svcById(p.service) || { positions: [] }
 			const uid = assignOf(p)[pos] || null
 			const manual = !!(p.manual || {})[pos]
-			const role = s.positions.length > 1 ? s.positions[pos - 1] : s.name
+			const role = kindsOf(s).length > 1 ? s.positions[pos - 1] : s.name
 			const el = h('button', {
 				class: 'dp-ovs' + (uid ? '' : ' is-open') + (manual ? ' is-manual' : '') + (uid === me() ? ' is-me' : ''),
 				style: { '--dp-svc': slotColor(p.service, pos) }, draggable: 'true',
-				title: `${s.name}${s.positions.length > 1 ? ' · ' + role : ''}: ${uid ? nameOf(uid) : 'offen'}${manual ? ' (von Hand gesetzt)' : ''} – antippen: Termin öffnen, ziehen: tauschen`,
+				title: `${s.name}${role !== s.name ? ' · ' + role : ''}: ${uid ? nameOf(uid) : 'offen'}${manual ? ' (von Hand gesetzt)' : ''} – antippen: Termin öffnen, ziehen: tauschen`,
 				onclick: (e) => { e.stopPropagation(); openEv(ev) },
 			}, h('span', { class: 'r' }, role), h('span', { class: 'n' }, uid ? nameOf(uid) : 'offen'), manual ? h('span', { class: 'lk', 'aria-label': 'von Hand' }, '🔒') : null)
 			el.addEventListener('dragstart', (e) => { dragSrc = { ev, sid: p.service, pos, uid }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', uid || ''); el.classList.add('is-drag') })
@@ -2194,15 +2263,9 @@
 					return h('section', { class: 'dp-ovd-part', style: { '--dp-svc': svcColor(p.service) } },
 						h('div', { class: 'dp-ovd-head' }, h('i', { class: 'dp-dot', style: { background: svcColor(p.service) } }), h('strong', {}, s.name),
 							h('span', { class: 'dp-tag ' + (p.published ? 'dp-tag-ok' : 'dp-tag-draft') }, p.published ? 'freigegeben' : 'Entwurf'),
-							s.positions.length > 1 && Object.keys(a).length && !s.fixedPositions ? h('button', { class: 'dp-btn is-small is-ghost', onclick: async () => {
-								let pair = [1, 2]
-								if (s.positions.length > 2) {
-									const opts = []
-									for (let i = 1; i <= s.positions.length; i++) for (let j = i + 1; j <= s.positions.length; j++) opts.push([`${i}-${j}`, `${s.positions[i - 1]} ↔ ${s.positions[j - 1]}`])
-									const v = await choose('Plätze tauschen', `${s.name} – welche Plätze?`, opts)
-									if (!v) { openEv(ev); return }
-									pair = v.split('-').map(Number)
-								}
+							kindsOf(s).length > 1 && Object.keys(a).length && !s.fixedPositions ? h('button', { class: 'dp-btn is-small is-ghost', onclick: async () => {
+								const pair = await chooseSwap(s, a)
+								if (!pair) { openEv(ev); return }
 								busy(true); try { await api('POST', '/assign/swap', { eventId: ev.id, serviceId: p.service, a: pair[0], b: pair[1] }); toast('Plätze getauscht') } catch (e) { toast(e.message, true) } finally { busy(false) }
 								again()
 							} }, '⇅ Plätze tauschen') : null),
@@ -2210,7 +2273,7 @@
 							const pos = i + 1, uid = a[pos] || null
 							if (!posOn(p.service, pos)) return null
 							return h('button', { class: 'dp-ovd-slot' + (uid ? '' : ' is-open'), onclick: () => candidateSheet(ev, p.service, pos, uid, again) },
-								h('span', { class: 'r' }, s.positions.length > 1 ? pn : s.name),
+								h('span', { class: 'r' }, kindsOf(s).length > 1 ? pn : s.name),
 								h('span', { class: 'n' }, uid ? nameOf(uid) : 'offen', man[pos] ? h('span', { class: 'lk', title: 'von Hand gesetzt' }, ' 🔒') : null),
 								h('span', { class: 'go' }, 'Person wählen ›'))
 						})),
@@ -2232,11 +2295,11 @@
 		}
 		// Platz-Auswahl: je Dienst mit mehreren Plätzen „Alle“ oder einzelne Plätze
 		const placeChips = () => {
-			const multi = [...sel].map((id) => svcById(id)).filter((sv) => sv && sv.positions.length > 1)
+			const multi = [...sel].map((id) => svcById(id)).filter((sv) => kindsOf(sv).length > 1)
 			if (!multi.length) return null
-			const toggle = (sid, pos) => {
-				const k = sid + ':' + pos
-				if (pos === 0) { for (const x of [...posSel]) if (+x.split(':')[0] === sid) posSel.delete(x) } else if (posSel.has(k)) posSel.delete(k); else posSel.add(k)
+			const toggle = (sid, slots) => {
+				const del = slots && posSel.has(sid + ':' + slots[0])
+				if (!slots) { for (const x of [...posSel]) if (+x.split(':')[0] === sid) posSel.delete(x) } else for (const p of slots) { if (del) posSel.delete(sid + ':' + p); else posSel.add(sid + ':' + p) }
 				// alle Plätze eines Dienstes gewählt = „Alle“
 				const sv = svcById(sid)
 				if (sv && sv.positions.every((_, i) => posSel.has(sid + ':' + (i + 1)))) for (let i = 1; i <= sv.positions.length; i++) posSel.delete(sid + ':' + i)
@@ -2245,8 +2308,8 @@
 			return h('div', { class: 'dp-ov-places' }, ...multi.map((sv) => {
 				const any = [...posSel].some((k) => +k.split(':')[0] === sv.id)
 				return h('div', { class: 'dp-ov-place' }, h('span', { class: 'dp-ov-place-s' }, h('i', { class: 'dp-dot', style: { background: svcColor(sv.id) } }), sv.name + ':'),
-					h('button', { class: 'dp-chipbtn' + (!any ? ' is-on' : ''), onclick: () => toggle(sv.id, 0) }, 'Alle Plätze'),
-					...sv.positions.map((pn, i) => h('button', { class: 'dp-chipbtn' + (any && posSel.has(sv.id + ':' + (i + 1)) ? ' is-on' : ''), title: `nur ${pn}`, onclick: () => toggle(sv.id, i + 1) }, h('i', { class: 'dp-dot', style: { background: slotColor(sv.id, i + 1) } }), pn)))
+					h('button', { class: 'dp-chipbtn' + (!any ? ' is-on' : ''), onclick: () => toggle(sv.id, null) }, 'Alle Plätze'),
+					...kindsOf(sv).map((k) => h('button', { class: 'dp-chipbtn' + (any && posSel.has(sv.id + ':' + k.slots[0]) ? ' is-on' : ''), title: `nur ${k.name}`, onclick: () => toggle(sv.id, k.slots) }, h('i', { class: 'dp-dot', style: { background: slotColor(sv.id, k.slots[0]) } }), k.name)))
 			}))
 		}
 		const draw = () => {
@@ -2315,13 +2378,13 @@
 				const usedSlots = new Set()
 				for (const ev of rows) for (const p of partsSel(ev)) for (const [pos, u] of Object.entries(assignOf(p))) {
 					if (!posOn(p.service, +pos)) continue
-					const k = u + '|' + mondayOf(parts(ev.start).iso), key = p.service + ':' + pos
+					const k = u + '|' + mondayOf(parts(ev.start).iso), key = p.service + ':' + (kindsOf(svcById(p.service)).find((x) => x.slots.includes(+pos)) || { slots: [pos] }).slots[0]
 					usedSlots.add(key)
 					const c = (cell[k] ||= {}); c[key] = (c[key] || 0) + 1
 				}
 				const sidOf = (key) => +String(key).split(':')[0], posOf = (key) => +String(key).split(':')[1]
 				const abbr = (key) => slotAbbr(sidOf(key), posOf(key))
-				const slotName = (key) => { const sv = svcById(sidOf(key)) || { positions: [] }; return sv.name + (sv.positions.length > 1 ? ' · ' + sv.positions[posOf(key) - 1] : '') }
+				const slotName = (key) => { const sv = svcById(sidOf(key)) || { positions: [] }; return sv.name + (kindsOf(sv).length > 1 ? ' · ' + sv.positions[posOf(key) - 1] : '') }
 				main = h('div', { class: 'dp-ovw-wrap' }, h('table', { class: 'dp-ovw' },
 					h('thead', {}, h('tr', {}, h('th', {}, 'Name'), ...mons.map((m0) => h('th', {}, h('b', {}, weekTitle(m0).split(' · ')[0]), h('small', {}, fmtIso(m0).slice(0, 6)))), h('th', {}, 'Σ'))),
 					h('tbody', {}, ...people.map(([u, c]) => h('tr', { class: u === me() ? 'is-me' : '' }, h('th', {}, nameOf(u)),
@@ -2415,6 +2478,7 @@
 				}, 'is-small is-ghost'))))
 				: h('p', { class: 'dp-hint' }, 'Noch keine angelegt.'))
 	}
+	const specialSelect = (v, line = false) => { const el = h('select', {}, h('option', { value: '0' }, 'Standardveranstaltung – steht oben'), h('option', { value: '1' }, 'Sonderveranstaltung – eingeklappt'), line ? h('option', { value: '2' }, 'nur Hinweiszeile (z. B. „Jugendtreffen in Espelkamp“)') : null); el.value = String(+v); return el }
 	function seriesSheet(s) {
 		const title = h('input', { type: 'text', value: s ? s.title : 'Gottesdienst' })
 		const wd = h('select', {}, ...[7, 1, 2, 3, 4, 5, 6].map((d) => h('option', { value: d }, WDL[d])))
@@ -2437,14 +2501,16 @@
 			if (w && rhythm.value[0] === 'n') rhythm.value = 'w1'
 		}
 		kind.addEventListener('change', syncKind); syncKind()
+		const special = specialSelect(!!(s && s.special))
 		openSheet(s ? 'Regelmäßigen Termin ändern' : 'Regelmäßiger Termin',
 			h('div', { class: 'dp-form' }, field('Titel', title, 'is-wide'), field('Art', kind, 'is-wide'), fWd, field('Rhythmus', rhythm), fSt, fEn, field('Gültig ab', from), field('Gültig bis (optional)', until),
 				field('Welche Dienste werden gebraucht?', pick.el, 'is-wide'),
+				field('Unter „Wer dient?“', special, 'is-wide'),
 				field('Farbe im Kalender', col.el, 'is-wide')),
 			h('p', { class: 'dp-hint' }, 'Die Termine erscheinen sofort im Kalender (für die nächsten 6 Monate, zunächst als Entwurf). Eingeteilt wird mit „Mehr → Planen → Vorschlag erstellen“. Wer an welchem Termin dient (Chor, Kinderchor …), muss hier nicht feststehen – das trägst du später unter „Mehr → Wer dient?“ ein.' + (s ? ' Eine neue Uhrzeit oder ein neuer Wochentag gilt auch für schon freigegebene Termine.' : '')),
 			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
 				const r = rhythm.value
-				const res = await act(() => api('POST', '/series', { id: s ? s.id : 0, title: title.value, weekday: +wd.value, start: st.value, end: en.value, from: from.value, until: until.value || null, interval: r[0] === 'w' ? +r.slice(1) : 1, nth: r[0] === 'n' ? +r.slice(1) : 0, kind: kind.value, color: col.get(), services: pick.get() }), 'Gespeichert – Termine stehen im Kalender')
+				const res = await act(() => api('POST', '/series', { id: s ? s.id : 0, title: title.value, weekday: +wd.value, start: st.value, end: en.value, from: from.value, until: until.value || null, interval: r[0] === 'w' ? +r.slice(1) : 1, nth: r[0] === 'n' ? +r.slice(1) : 0, kind: kind.value, special: special.value === '1', color: col.get(), services: pick.get() }), 'Gespeichert – Termine stehen im Kalender')
 				if (res) { closeSheet(); if (res.outside) toast(`${res.outside} schon freigegebene(r) Termin(e) passen nicht mehr zur Reihe und bleiben stehen – bei Bedarf einzeln löschen.`, true) }
 			}, 'is-primary')))
 	}
@@ -2497,8 +2563,8 @@
 			const allowed = (p.positions || []).length ? p.positions.filter((x) => gp.includes(x)) : gp
 			// gespeicherte Plätze; „aktiv“ aus = alle Häkchen weg (Plätze bleiben für das Wiedereinschalten gemerkt)
 			let savedPos = (allowed.length ? allowed : gp).slice()
-			const posBoxes = s.positions.length > 1 ? s.positions.map((pn, i) => ({ i: i + 1, el: h('input', { type: 'checkbox', checked: p.active && gp.includes(i + 1) && savedPos.includes(i + 1), disabled: !online || !gp.includes(i + 1),
-				title: gp.includes(i + 1) ? '' : 'Über die Gruppe nicht freigegeben' }) })) : []
+			const posBoxes = kindsOf(s).length > 1 ? kindsOf(s).map((k) => ({ i: k.slots[0], k, el: h('input', { type: 'checkbox', checked: p.active && gp.includes(k.slots[0]) && savedPos.includes(k.slots[0]), disabled: !online || !gp.includes(k.slots[0]),
+				title: gp.includes(k.slots[0]) ? '' : 'Über die Gruppe nicht freigegeben' }) })) : []
 			const syncPos = () => { for (const b of posBoxes) b.el.checked = actv.checked && gp.includes(b.i) && savedPos.includes(b.i) }
 			const saveP = () => act(() => api('POST', '/members', { serviceId: s.id, uid: p.uid, experienced: exp.checked, active: actv.checked,
 				positions: posBoxes.length ? savedPos : null }), 'Gespeichert')
@@ -2515,7 +2581,7 @@
 				syncPos(); saveP()
 			})
 			for (const b of posBoxes) b.el.addEventListener('change', () => {
-				const on = posBoxes.filter((x) => x.el.checked).map((x) => x.i)
+				const on = posBoxes.filter((x) => x.el.checked).flatMap((x) => x.k.slots)
 				if (!on.length) { actv.checked = false; toast('Kein Platz mehr angehakt – „aktiv“ ausgeschaltet.'); saveP(); return }
 				savedPos = on
 				if (!actv.checked) actv.checked = true
@@ -2540,7 +2606,7 @@
 					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail') + (p.phone ? ' · SMS ' + p.phone : '')
 						+ (p.login ? (p.loginOff ? ' · Zugang gesperrt' : p.hasPassword ? ' · Dienstplan-Zugang' : ' · eingeladen') : '')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
 					h('div', { class: 'dp-bar' }, ...x.pos.map((n, i) => h('span', { style: { width: (n / max * 100) + '%', background: slotColor(s.id, i + 1) } }))),
-					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (s.positions.length > 1 ? ' · ' + s.positions.map((pn, i) => `${pn} ${x.pos[i] || 0}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
+					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (kindsOf(s).length > 1 ? ' · ' + kindsOf(s).map((k) => `${k.name} ${k.slots.reduce((n, q) => n + (x.pos[q - 1] || 0), 0)}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
 					posBoxes.length ? h('div', { class: 'dp-member-pos', title: 'Welche Plätze diese Person übernehmen kann' }, h('span', { class: 'dp-hint' }, 'Plätze:'),
 						...posBoxes.map((b) => h('label', { class: 'dp-mini-switch' + (gp.includes(b.i) ? '' : ' is-na'), title: gp.includes(b.i) ? '' : 'Über die Gruppe nicht freigegeben' }, b.el, h('span', {}, s.positions[b.i - 1])))) : null,
 					rhythmEl),
@@ -2561,18 +2627,18 @@
 		const a = h('select', {}, ...s.members.map((p) => h('option', { value: p.uid }, p.name)))
 		const b = h('select', {}, ...s.members.map((p) => h('option', { value: p.uid }, p.name)))
 		if (s.members.length > 1) b.value = s.members[1].uid
-		const grp = (s.groups || []).length ? s.groups.map((g) => gName(g.gid) + (g.positions.length ? ` (${g.positions.map((p) => s.positions[p - 1]).join(', ')})` : '')).join(' · ') : null
+		const grp = (s.groups || []).length ? s.groups.map((g) => gName(g.gid) + (g.positions.length ? ` (${[...new Set(g.positions.map((p) => s.positions[p - 1]))].join(', ')})` : '')).join(' · ') : null
 		return [
 			h('section', { class: 'dp-card dp-svc-card', style: { '--dp-svc': svcColor(s.id) } },
 				h('div', { class: 'dp-card-head' }, h('h3', {}, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), ' ', s.name), btn('Einstellungen', () => serviceSheet(s), 'is-small')),
 				h('dl', { class: 'dp-facts' },
-					h('dt', {}, 'Plätze je Termin'), h('dd', {}, `${s.positions.length}: `, ...s.positions.map((pn, i) => h('span', { class: 'dp-posfact' }, i ? ', ' : '', h('i', { class: 'dp-dot', style: { background: slotColor(s.id, i + 1) } }), pn,
-						s.positions.length > 1 && (s.posPrio || [])[i] && s.posPrio[i] !== 2 ? ` (Vorrang ${s.posPrio[i] === 1 ? 'hoch' : 'niedrig'})` : ''))),
+					h('dt', {}, 'Plätze je Termin'), h('dd', {}, ...kindsOf(s).map((k, n, all) => { const i = k.slots[0] - 1; return h('span', { class: 'dp-posfact' }, n ? ', ' : '', h('i', { class: 'dp-dot', style: { background: slotColor(s.id, i + 1) } }), kindLabel(k),
+						all.length > 1 && (s.posPrio || [])[i] && s.posPrio[i] !== 2 ? ` (Vorrang ${s.posPrio[i] === 1 ? 'hoch' : 'niedrig'})` : '') })),
 					h('dt', {}, 'Nextcloud-Gruppen'), h('dd', {}, grp || '– keine –'),
 					h('dt', {}, 'Verantwortliche'), h('dd', {}, s.managers.length ? s.managers.map((m) => m.name).join(', ') : 'nur Gesamtverantwortliche'),
 					h('dt', {}, 'Einteilung'), h('dd', {}, s.period === 'week' ? 'je Woche – eine Besetzung für alle Termine der Woche' : 'je Termin'),
 					h('dt', {}, 'Regeln'), h('dd', {}, [s.newbieRule ? 'Neuling nie allein' : 'Neulinge wie alle', `Mindestabstand ${s.minGapDays} Tage (über alle Dienste)`,
-						...(s.fixedPositions && s.positions.length > 1 ? ['Plätze fest (nicht tauschbar)'] : []),
+						...(s.fixedPositions && kindsOf(s).length > 1 ? ['Plätze fest (nicht tauschbar)'] : []),
 						...(s.rules || []).map((r) => `Aufrücken: ${s.positions[r.from - 1]} → nächstes Mal ${s.positions[r.to - 1]}`)].join(' · ')),
 					h('dt', {}, 'Rhythmus'), h('dd', {}, { '': 'kein fester Rhythmus – faire Verteilung', target: `Ziel: alle ${s.rhythmWeeks || 6} Wochen (je Person änderbar)`, strict: `fest: alle ${s.rhythmWeeks || 6} Wochen (je Person änderbar)`, turnus: 'fester Turnus in der Reihenfolge der Mitglieder' }[s.rhythm || '']),
 					h('dt', {}, 'Vorrang'), h('dd', {}, { 1: 'hoch – wird vor anderen Diensten eingeteilt', 2: 'normal', 3: 'niedrig – wird nach anderen Diensten eingeteilt' }[s.priority || 2]),
@@ -2585,7 +2651,9 @@
 				turnus ? h('p', { class: 'dp-hint' }, 'Turnus: Die Mitglieder kommen in dieser Reihenfolge dran (▲▼ zum Ändern), nach dem letzten wieder der erste. Wer nicht kann, wird übersprungen. Diese Reihenfolge gilt auch im Druck.') : null,
 				byWeeks ? h('p', { class: 'dp-hint' }, `Rhythmus je Person: leeres Feld = Vorgabe des Dienstes (alle ${s.rhythmWeeks || 6} Wochen). Mit Datum gilt ein fester Plan ab diesem Tag (z. B. alle 6 Wochen ab 7.12.), sonst zählt der Abstand zum letzten Dienst.`) : null,
 				h('p', { class: 'dp-hint' }, 'Balken: Dienste der letzten 12 und nächsten 6 Monate (inkl. Entwürfe).' + (s.newbieRule ? ' Neulinge („erfahren“ ausgeschaltet) werden nie allein und nie nur mit anderen Neulingen eingeteilt' + (s.positions.length === 1 ? ' – bei nur einem Platz also gar nicht.' : '.') : ''))),
+			teamsCard(s),
 			h('section', { class: 'dp-card' }, h('h3', {}, 'Feste Paare'),
+				h('p', { class: 'dp-hint' }, 'Einseitige Regel: Eine Person wird nur eingeteilt, wenn die andere dabei ist – die andere darf auch ohne sie dienen.'),
 				s.positions.length === 1 ? h('p', { class: 'dp-hint' }, 'Bei nur einem Platz je Termin ergeben feste Paare keinen Sinn – eine Person mit Paar-Regel würde nie eingeteilt.') : null,
 				s.pairs.length ? h('ul', { class: 'dp-list' }, ...s.pairs.map((p) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, nameOf(p.a)), ' nur zusammen mit ', h('strong', {}, nameOf(p.b))),
 					btn('Löschen', () => act(() => api('DELETE', '/pairs/' + p.id), 'Gelöscht'), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Keine festen Paare.'),
@@ -2593,16 +2661,71 @@
 		]
 	}
 
+	/** Feste Gruppen: Personen, die immer zusammen eingeteilt werden */
+	function teamsCard(s) {
+		const ks = kindsOf(s)
+		const label = (t) => (t.position && ks.length > 1 ? (ks.find((k) => k.slots.includes(t.position)) || {}).name : null)
+		const exp = Object.fromEntries(s.members.map((m) => [m.uid, m]))
+		return h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Feste Gruppen'), s.positions.length > 1 && s.members.length > 1 ? btn('+ Neue Gruppe', () => teamSheet(s, null), 'is-small is-primary') : null),
+			h('p', { class: 'dp-hint' }, s.positions.length > 1 ? 'Diese Personen werden immer zusammen eingeteilt. Kann jemand nicht, sucht die App nur für diese Person Ersatz.' : 'Feste Gruppen gibt es ab zwei Personen je Termin (Einstellungen → Plätze je Termin).'),
+			(s.teams || []).length ? h('ul', { class: 'dp-list' }, ...s.teams.map((t) => {
+				const gone = t.uids.filter((u) => !exp[u] || !exp[u].active)
+				const cap = t.position ? (ks.find((k) => k.slots.includes(t.position)) || { slots: [] }).slots.length : s.positions.length
+				const warn = t.uids.length > cap ? `Zu wenige Plätze (${cap}) für diese Gruppe – sie wird so nicht eingeteilt.`
+					: gone.length ? `Nicht aktiv: ${gone.map(nameOf).join(', ')}` : s.newbieRule && !t.uids.some((u) => exp[u] && exp[u].experienced) ? 'Nur Neulinge – die Gruppe braucht eine erfahrene Person auf einem weiteren Platz.' : null
+				return h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, t.uids.map(nameOf).join(', ')),
+					t.name || label(t) ? h('div', { class: 'dp-hint' }, [t.name, label(t)].filter(Boolean).join(' · ')) : null, warn ? h('div', { class: 'dp-warn-text' }, warn) : null),
+				btn('Ändern', () => teamSheet(s, t), 'is-small'))
+			})) : null)
+	}
+	function teamSheet(s, t) {
+		const ks = kindsOf(s)
+		const taken = new Set((s.teams || []).filter((x) => !t || x.id !== t.id).flatMap((x) => x.uids))
+		const uids = new Set(t ? t.uids : [])
+		const name = h('input', { type: 'text', maxlength: 100, value: t ? t.name : '', placeholder: 'z. B. Familie Berger (freiwillig)' })
+		const big = ks.filter((k) => k.slots.length > 1)
+		const place = h('select', {}, ...big.map((k) => h('option', { value: k.slots[0] }, `${k.name} (${k.slots.length} Personen)`)), ...(ks.length > 1 ? [h('option', { value: 0 }, 'egal – alle Plätze des Dienstes')] : []))
+		place.value = String(t ? (ks.length > 1 || !big.length ? t.position : big[0].slots[0]) : big.length ? big[0].slots[0] : 0)
+		openSheet(t ? 'Feste Gruppe ändern' : 'Neue feste Gruppe',
+			ks.length > 1 ? h('div', { class: 'dp-form' }, field('Für welchen Platz?', place, 'is-wide')) : null,
+			h('div', { class: 'dp-sub' }, 'Wer gehört dazu?'),
+			h('div', { class: 'dp-chips' }, ...s.members.filter((m) => m.active || uids.has(m.uid)).map((m) => {
+				const el = h('button', { type: 'button', class: 'dp-chipbtn' + (uids.has(m.uid) ? ' is-on' : ''), 'aria-pressed': uids.has(m.uid) ? 'true' : 'false', disabled: taken.has(m.uid), title: taken.has(m.uid) ? 'Schon in einer anderen festen Gruppe' : '',
+					onclick: () => { if (uids.has(m.uid)) uids.delete(m.uid); else uids.add(m.uid); el.classList.toggle('is-on', uids.has(m.uid)); el.setAttribute('aria-pressed', uids.has(m.uid) ? 'true' : 'false') } }, m.name)
+				return el
+			})),
+			h('div', { class: 'dp-form' }, field('Name', name, 'is-wide')),
+			h('p', { class: 'dp-hint' }, 'Gilt ab dem nächsten Vorschlag. Wer in einer festen Gruppe ist, wird von der App nicht allein eingeteilt – nur als Ersatz, wenn sonst niemand kann. Von Hand geht es weiterhin.'),
+			h('div', { class: 'dp-row-end' },
+				t ? btn('Löschen', async () => { if (await ask('Feste Gruppe löschen?', 'Die Personen bleiben im Dienst und werden wieder einzeln eingeteilt.', 'Löschen', true)) act(() => api('DELETE', '/teams/' + t.id), 'Gelöscht') }, 'is-danger') : null,
+				btn('Speichern', async () => {
+					const r = await act(() => api('POST', '/teams', { id: t ? t.id : 0, serviceId: s.id, name: name.value, uids: [...uids], position: ks.length > 1 ? +place.value : 0 }), 'Gespeichert')
+					if (r) closeSheet()
+				}, 'is-primary')))
+	}
+
 	function serviceSheet(s) {
 		const isNew = !s
 		const lead = isLead()
 		const name = h('input', { type: 'text', value: s ? s.name : '', placeholder: 'z. B. Technik, Klavier, Schlüsseldienst', disabled: !lead })
 		const col = colorPicker(s ? s.color : PICK_COLORS[services().length % PICK_COLORS.length], PICK_COLORS[0], false)
-		const posList = s ? s.positions.slice() : []
+		const kinds0 = kindsOf(s)
+		const posList = kinds0.map((k) => k.name)
+		// Personen je Platz; posOld = bisherige Platznummern der Zeile (Einteilungen ziehen beim Speichern mit um)
+		const posCount = kinds0.map((k) => k.slots.length)
+		const posOld = kinds0.map((k) => k.slots)
+		const rowOf = (slot) => kinds0.findIndex((k) => k.slots.includes(slot)) + 1
 		// je Platz: eigene Farbe (null = aus der Dienstfarbe abgeleitet) und Vorrang (1 hoch, 2 normal, 3 niedrig)
-		const posCol = posList.map((_, i) => (s && (s.posColors || [])[i]) || null)
-		const posPrio = posList.map((_, i) => (s && (s.posPrio || [])[i]) || 2)
+		const posCol = kinds0.map((k) => (s.posColors || [])[k.slots[0] - 1] || null)
+		const posPrio = kinds0.map((k) => (s.posPrio || [])[k.slots[0] - 1] || 2)
 		const posBox = h('div', { class: 'dp-poslist' })
+		const addRow = () => { posList.push(''); posCol.push(null); posPrio.push(2); posCount.push(1); posOld.push([]) }
+		// Zeile entfernt: Aufrück-Regeln und Gruppen-Plätze zeigen weiter auf die richtigen Zeilen
+		const dropRow = (n) => {
+			const mv = (x) => (x > n ? x - 1 : x)
+			for (let i = rules.length - 1; i >= 0; i--) if (rules[i].from === n || rules[i].to === n) rules.splice(i, 1); else Object.assign(rules[i], { from: mv(rules[i].from), to: mv(rules[i].to) })
+			for (const g of groups) if (g.positions.length) g.positions = g.positions.filter((x) => x !== n).map(mv)
+		}
 		const drawPos = () => posBox.dpFill(...posList.map((pn, i) => {
 			const auto = autoSlotColor(col.get() || svcColor(s ? s.id : 0), i + 1)
 			const ci = h('input', { type: 'color', value: posCol[i] || auto, title: 'Farbe dieses Platzes', 'aria-label': 'Farbe des Platzes' })
@@ -2611,15 +2734,18 @@
 			const pr = h('select', { title: 'Vorrang beim Einteilen: wichtigere Plätze bekommen zuerst die am besten passende Person', onchange: (e) => { posPrio[i] = +e.target.value } },
 				h('option', { value: 1 }, 'Vorrang hoch'), h('option', { value: 2 }, 'Vorrang normal'), h('option', { value: 3 }, 'Vorrang niedrig'))
 			pr.value = String(posPrio[i] || 2)
+			const cnt = h('input', { type: 'number', class: 'dp-poscount', min: 1, max: 20, value: posCount[i], inputmode: 'numeric', 'aria-label': 'Personen auf diesem Platz', title: 'Wie viele Personen werden je Termin auf diesem Platz gebraucht?',
+				oninput: (e) => { posCount[i] = Math.max(1, Math.min(20, Math.round(+e.target.value) || 1)) }, onchange: (e) => { e.target.value = posCount[i] } })
 			return h('div', { class: 'dp-posrow' },
 				h('span', { class: 'dp-posnum' }, i + 1 + '.'),
 				h('input', { type: 'text', value: pn, placeholder: 'Name des Platzes', oninput: (e) => { posList[i] = e.target.value } }),
+				h('label', { class: 'dp-poscnt' }, cnt, h('span', { class: 'dp-hint' }, 'Pers.')),
 				h('span', { class: 'dp-poscol' }, ci, reset),
 				posList.length > 1 ? pr : null,
-				posList.length > 1 ? h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Platz entfernen', onclick: () => { posList.splice(i, 1); posCol.splice(i, 1); posPrio.splice(i, 1); drawPos() } }, svg(ICON.close, 16)) : null)
+				posList.length > 1 ? h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Platz entfernen', onclick: () => { for (const l of [posList, posCol, posPrio, posCount, posOld]) l.splice(i, 1); dropRow(i + 1); drawPos() } }, svg(ICON.close, 16)) : null)
 		}),
-		posList.length < 8 ? h('button', { type: 'button', class: 'dp-btn is-small', onclick: () => { posList.push(''); posCol.push(null); posPrio.push(2); drawPos() } }, '+ Platz') : null)
-		if (!posList.length) { posList.push(''); posCol.push(null); posPrio.push(2) }
+		posList.length < 8 ? h('button', { type: 'button', class: 'dp-btn is-small', onclick: () => { addRow(); drawPos() } }, '+ Platz') : null)
+		if (!posList.length) addRow()
 		drawPos()
 		col.el.addEventListener('click', () => setTimeout(drawPos, 0))
 		col.el.addEventListener('input', () => setTimeout(drawPos, 0))
@@ -2644,7 +2770,7 @@
 		syncRhythm()
 		const shared = h('input', { type: 'checkbox', checked: s ? s.sharedCalendar : false })
 		// Aufrück-Regeln: „Wer auf Platz A war, ist beim nächsten Mal auf Platz B“
-		const rules = s ? (s.rules || []).map((r) => ({ ...r })) : []
+		const rules = s ? (s.rules || []).map((r) => ({ from: rowOf(r.from), to: rowOf(r.to) })) : []
 		const rulesBox = h('div', { class: 'dp-rules' })
 		const drawRules = () => {
 			const names = posList.map((x, i) => x.trim() || `Platz ${i + 1}`)
@@ -2660,7 +2786,7 @@
 		posBox.addEventListener('click', () => setTimeout(drawRules, 0))
 		drawRules()
 		// mehrere Nextcloud-Gruppen, je Gruppe die Plätze, die ihre Mitglieder übernehmen
-		const groups = s ? (s.groups || []).map((g) => ({ gid: g.gid, positions: (g.positions || []).slice() })) : []
+		const groups = s ? (s.groups || []).map((g) => ({ gid: g.gid, positions: [...new Set((g.positions || []).map(rowOf))] })) : []
 		const groupBox = h('div', { class: 'dp-groups' })
 		const drawGroups = () => {
 			if (!lead) return
@@ -2705,7 +2831,7 @@
 			h('div', { class: 'dp-form' },
 				field('Name', name, 'is-wide'),
 				field('Farbe', col.el, 'is-wide'),
-				field('Plätze je Termin (z. B. „Ton“ und „Aufnahme“ – oder nur einer)', posBox, 'is-wide'),
+				h('div', { class: 'dp-field is-wide' }, h('span', {}, 'Plätze je Termin mit Personenzahl (z. B. „Schlüsseldienst“ 1, „Ordner“ 3)'), posBox),
 				lead ? field('Mitglieder aus Nextcloud-Gruppen (zusätzlich können Personen direkt hinzugefügt werden)', groupBox, 'is-wide') : null),
 			h('div', { class: 'dp-sub' }, 'Verantwortliche dieses Dienstes'), mlist,
 			lead ? userSearch((u) => { if (!managers.find((m) => m.uid === u.uid)) managers.push(u); drawM() }, 'Verantwortlichen hinzufügen …') : h('p', { class: 'dp-hint' }, 'Verantwortliche legen Gesamtverantwortliche fest.'),
@@ -2732,16 +2858,24 @@
 					}
 				}, 'is-danger') : null,
 				btn('Speichern', async () => {
-					const pos = posList.map((x) => x.trim()).filter(Boolean)
+					const names = posList.map((x) => x.trim())
+					if (new Set(names.filter(Boolean)).size < names.filter(Boolean).length) { toast('Zwei Plätze heißen gleich – bitte nur einmal anlegen und die Personenzahl erhöhen.', true); return }
 					const nm = name.value.trim()
 					if (lead && !nm) { toast('Bitte einen Namen angeben.', true); return }
 					// Farbe/Vorrang zu den Plätzen mit Namen (leere Zeilen fallen weg)
-					const keep = posList.map((x, i) => x.trim() ? i : -1).filter((i) => i >= 0)
-					const body = { id: s ? s.id : 0, color: col.get(), positions: pos.length ? pos : [nm], period: period.value, newbieRule: newbie.checked, fixedPositions: fixedPos.checked, minGapDays: +gap.value, sharedCalendar: shared.checked,
-						posColors: keep.map((i) => posCol[i]), posPrio: keep.map((i) => posPrio[i]), rhythm: rhythm.value, rhythmWeeks: +rWeeks.value || 0,
-						rules: rules.filter((r) => r.from !== r.to && r.from <= pos.length && r.to <= pos.length) }
-					if (lead) Object.assign(body, { priority: +prio.value, name: nm, groups: groups.map((g) => ({ gid: g.gid, positions: g.positions.filter((x) => x <= pos.length) })), managers: managers.map((m) => m.uid) })
-					if (s && pos.length < s.positions.length && !await ask('Plätze entfernen?', 'Einteilungen auf den entfernten Plätzen werden gelöscht.', 'Weiter', true)) return
+					const keep = names.map((x, i) => (x ? i : -1)).filter((i) => i >= 0)
+					if (!keep.length) { names[0] = nm; keep.push(0) }
+					// Zeilen → einzelne Plätze (Ordner 3 Personen = 3 Plätze hintereinander)
+					const rows = []
+					for (const i of keep) for (let n = 0; n < posCount[i]; n++) rows.push([i, n])
+					const slotsOf = (row) => rows.map((r, j) => (r[0] === row - 1 ? j + 1 : 0)).filter(Boolean)
+					const pos = rows.map(([i]) => names[i])
+					const posFrom = rows.map(([i, n]) => (posOld[i] || [])[n] || 0)
+					const body = { id: s ? s.id : 0, color: col.get(), positions: pos, posFrom, period: period.value, newbieRule: newbie.checked, fixedPositions: fixedPos.checked, minGapDays: +gap.value, sharedCalendar: shared.checked,
+						posColors: rows.map(([i]) => posCol[i]), posPrio: rows.map(([i]) => posPrio[i]), rhythm: rhythm.value, rhythmWeeks: +rWeeks.value || 0,
+						rules: rules.filter((r) => r.from !== r.to).map((r) => ({ from: slotsOf(r.from)[0], to: slotsOf(r.to)[0] })).filter((r) => r.from && r.to) }
+					if (lead) Object.assign(body, { priority: +prio.value, name: nm, groups: groups.map((g) => ({ gid: g.gid, positions: g.positions.flatMap(slotsOf) })), managers: managers.map((m) => m.uid) })
+					if (s && s.positions.some((_, i) => !posFrom.includes(i + 1)) && !await ask('Plätze entfernen?', 'Einteilungen auf den entfernten Plätzen werden gelöscht.', 'Weiter', true)) return
 					const r = await act(() => api('POST', '/services', body), 'Gespeichert')
 					if (r) { ui.svcEdit = r.id; closeSheet(); renderView() }
 				}, 'is-primary')))
@@ -2913,6 +3047,13 @@
 	}
 
 	/** Mehr → Drucken: Zeitraum, Dienste, Ansicht, eigene markieren, für jede Person einzeln */
+	/** Blatt „Wer dient?“ (A5/A4 hoch) */
+	function printCast(from, to) {
+		const q = new URLSearchParams({ layout: 'cast', from, to, paper: lsGet('dienstplan:printCastPaper', 'A4'), ret: '1', back: P.standalone || isStandalone() ? 'app' : 'page' })
+		saveUi()
+		window.location.href = P.base + '/print?' + q.toString()
+	}
+
 	function morePrint() {
 		const from = h('input', { type: 'date', value: ui.printFrom || todayIso(), onchange: (e) => { ui.printFrom = e.target.value } })
 		const to = h('input', { type: 'date', value: ui.printTo || isoAddMonths(todayIso(), 3), onchange: (e) => { ui.printTo = e.target.value } })
@@ -2929,9 +3070,9 @@
 		lay.value = lsGet('dienstplan:printLayout', 'table')
 		const posStored = new Set(lsGet('dienstplan:printPos').split(',').filter(Boolean))
 		const svcSel = new Set(pick.get())
-		posBoxes = services().filter((sv) => sv.positions.length > 1).map((sv) => {
+		posBoxes = services().filter((sv) => kindsOf(sv).length > 1).map((sv) => {
 			const any = [...posStored].some((k) => +k.split(':')[0] === sv.id)
-			const boxes = sv.positions.map((pn, i) => ({ key: sv.id + ':' + (i + 1), pn, i: i + 1, el: h('input', { type: 'checkbox', checked: svcSel.has(sv.id) && (!any || posStored.has(sv.id + ':' + (i + 1))) }) }))
+			const boxes = kindsOf(sv).map((k) => ({ key: k.slots.map((q) => sv.id + ':' + q).join(','), pn: k.name, i: k.slots[0], el: h('input', { type: 'checkbox', checked: svcSel.has(sv.id) && (!any || posStored.has(sv.id + ':' + k.slots[0])) }) }))
 			for (const b of boxes) b.el.addEventListener('change', () => {
 				const on = pick.get().includes(sv.id)
 				if (!boxes.some((x) => x.el.checked)) {
@@ -2976,6 +3117,8 @@
 				h('div', { class: 'dp-row-end' }, btn('Druckansicht öffnen', go, 'is-primary', { offlineOk: false }))),
 		]
 		requestAnimationFrame(sync)
+		out.push(h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Wer dient?'), btn('Druckansicht öffnen', () => printCast(from.value, to.value), 'is-small', { offlineOk: false })),
+			h('p', { class: 'dp-hint' }, 'Einfaches Blatt im Hochformat (A4 oder A5): je Gruppe eine Spalte mit X, Texte quer darüber – für den oben gewählten Zeitraum.')))
 		return out
 	}
 

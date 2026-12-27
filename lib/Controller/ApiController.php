@@ -144,7 +144,7 @@ class ApiController extends Controller {
                 $members[] = $can ? $m : ['uid' => $m['uid'], 'name' => $m['name'], 'active' => $m['active']];
             }
             $services[] = [
-                'id' => $sid, 'name' => $s['name'], 'color' => $s['color'], 'positions' => $s['positions'],
+                'id' => $sid, 'name' => $s['name'], 'color' => $s['color'], 'positions' => $s['positions'], 'kind' => $s['kind'],
                 'groups' => $s['groups'],
                 'managers' => array_map(fn ($u) => ['uid' => $u, 'name' => $this->settings->displayName($u)], $s['managers']),
                 'newbieRule' => $s['newbieRule'], 'minGapDays' => $s['minGapDays'], 'rules' => $s['rules'],
@@ -158,6 +158,7 @@ class ApiController extends Controller {
                 'isMember' => $this->teams->isMember($this->uid, $sid),
                 'members' => $members,
                 'pairs' => $can ? $this->store->pairs($sid) : [],
+                'teams' => $can ? $this->store->teams($sid) : [],
             ];
         }
         $data = [
@@ -339,8 +340,11 @@ class ApiController extends Controller {
         }
         if (isset($b['positions']) && is_array($b['positions'])) {
             $pos = array_values(array_filter(array_map(fn ($p) => mb_substr(trim((string)$p), 0, 60), $b['positions']), fn ($p) => $p !== ''));
-            if (!$pos || count($pos) > 8) {
+            if (!$pos || count(array_unique(Store::kinds($pos))) > 8) {
                 return $this->bad('Bitte 1 bis 8 Plätze angeben.');
+            }
+            if (count($pos) > 24) {
+                return $this->bad('Höchstens 24 Personen je Termin in einem Dienst.');
             }
             $d['positions'] = $pos;
         } elseif (!$id) {
@@ -411,8 +415,20 @@ class ApiController extends Controller {
             $d['sort'] = count($this->teams->services());
         }
         $id = $this->store->saveService($id, $d);
-        if ($old && isset($d['positions']) && count($d['positions']) < count($old['positions'])) {
-            $this->store->trimPositions($id, count($d['positions']));
+        if ($old && isset($d['positions'])) {
+            $n = count($d['positions']);
+            $was = count($old['positions']);
+            // posFrom: je neuem Platz die bisherige Nummer (0 = neu); ohne Angabe bleiben die Nummern
+            $from = is_array($b['posFrom'] ?? null) && count($b['posFrom']) === $n ? array_map('intval', array_values($b['posFrom'])) : range(1, $n);
+            $seen = [];
+            foreach ($from as &$f) {
+                $f = $f >= 1 && $f <= $was && !isset($seen[$f]) ? $f : 0;
+                $seen[$f] = true;
+            }
+            unset($f);
+            if ($from !== range(1, $was)) {
+                $this->store->remapPositions($id, $was, $from, Store::kinds($d['positions']));
+            }
         }
         $this->teams->reset();
         if (array_key_exists('sharedCalendar', $b)) {
@@ -626,6 +642,48 @@ class ApiController extends Controller {
         return new JSONResponse(['ok' => true]);
     }
 
+    /** Feste Gruppe anlegen oder ändern: diese Personen werden immer zusammen eingeteilt. */
+    #[NoAdminRequired]
+    public function saveTeam(int $serviceId, array $uids = [], string $name = '', int $position = 0, int $id = 0): JSONResponse {
+        if (!$this->canService($serviceId) || ($id && ($this->store->team($id)['service'] ?? 0) !== $serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $svc = $this->teams->service($serviceId);
+        $members = $this->teams->members($serviceId);
+        $uids = array_values(array_unique(array_filter($uids, fn ($u) => is_string($u) && isset($members[$u]))));
+        $kinds = TeamService::kinds($svc);
+        $position = isset($kinds[$position]) ? $position : 0;
+        $places = $position ? count($kinds[$position]) : count($svc['positions']);
+        if (count($uids) < 2) {
+            return $this->bad('Bitte mindestens zwei Personen wählen.');
+        }
+        if (count($uids) > $places) {
+            return $this->bad('Die Gruppe hat ' . count($uids) . ' Personen, es gibt aber nur ' . $places . ($places === 1 ? ' Platz' : ' Plätze') . '. Bitte zuerst die Personenzahl in den Einstellungen des Dienstes erhöhen.');
+        }
+        foreach ($this->store->teams($serviceId) as $t) {
+            if ($t['id'] !== $id && ($both = array_intersect($uids, $t['uids']))) {
+                return $this->bad($members[reset($both)]['name'] . ' ist schon in einer anderen festen Gruppe dieses Dienstes.');
+            }
+        }
+        foreach ($uids as $u) {
+            $allowed = $members[$u]['allowed'];
+            if ($position && $allowed && !array_intersect($allowed, $kinds[$position])) {
+                return $this->bad($members[$u]['name'] . ' ist für „' . $svc['positions'][$position - 1] . '“ nicht vorgesehen (siehe Mitglieder).');
+            }
+        }
+        return new JSONResponse(['id' => $this->store->saveTeam($id ?: null, $serviceId, mb_substr(trim($name), 0, 100), $uids, $position)]);
+    }
+
+    #[NoAdminRequired]
+    public function deleteTeam(int $id): JSONResponse {
+        $t = $this->store->team($id);
+        if (!$t || !$this->canService($t['service'])) {
+            return $this->forbidden();
+        }
+        $this->store->deleteTeam($id);
+        return new JSONResponse(['ok' => true]);
+    }
+
     // ------------------------------------------------------------ Kalender der Person
 
     #[NoAdminRequired]
@@ -665,6 +723,9 @@ class ApiController extends Controller {
             'services' => $this->serviceIds($b['services'] ?? []),
             'kind' => ($b['kind'] ?? 'time') === 'week' ? 'week' : 'time',
         ];
+        $sid = (int)($b['id'] ?? 0);
+        // ohne Angabe bleibt es, wie es ist
+        $d['special'] = isset($b['special']) ? self::bool($b['special']) : ($sid > 0 && !empty($this->store->oneSeries($sid)['special']));
         if ($d['kind'] === 'week') {
             // Wochen-Eintrag: Montag bis Sonntag, ohne Uhrzeit
             $d['weekday'] = 1;
@@ -736,6 +797,9 @@ class ApiController extends Controller {
         if (array_key_exists('color', $b)) {
             $data['color'] = self::color($b['color']);
         }
+        if (isset($b['special'])) {
+            $data['special'] = (int)$b['special'] === 2 ? 2 : (self::bool($b['special']) ? 1 : 0);
+        }
         if (isset($b['cancelled'])) {
             $data['cancelled'] = self::bool($b['cancelled']) ? 1 : 0;
         }
@@ -769,10 +833,8 @@ class ApiController extends Controller {
         if (!$id && (empty($data['title']) || !isset($data['start_ts']))) {
             return $this->bad('Bitte Titel, Datum und Uhrzeiten angeben.');
         }
-        if (!$id && !$services) {
-            return $this->bad('Bitte mindestens einen Dienst wählen.');
-        }
-        if ($services !== null && !$services) {
+        // Einzeltermine dürfen ohne Dienst sein (z. B. nur für „Wer dient?“), Reihen nicht
+        if ($services !== null && !$services && $id && in_array($b['scope'] ?? '', ['following', 'all'], true)) {
             return $this->bad('Bitte mindestens einen Dienst wählen.');
         }
         $before = $id ? $this->store->event($id) : null;
@@ -833,6 +895,9 @@ class ApiController extends Controller {
         if ($services !== null && $services) {
             $def['services'] = $services;
         }
+        if (isset($data['special'])) {
+            $def['special'] = $data['special'] >= 1;
+        }
         if ($timed) {
             $def['start'] = $newStart;
             $def['end'] = $newEnd;
@@ -863,6 +928,9 @@ class ApiController extends Controller {
             }
             if (array_key_exists('color', $data)) {
                 $upd['color'] = $data['color'];
+            }
+            if (isset($data['special'])) {
+                $upd['special'] = null; // gilt jetzt für die Reihe
             }
             if ($e['id'] === $before['id'] && isset($data['note'])) {
                 $upd['note'] = $data['note'];
