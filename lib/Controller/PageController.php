@@ -231,7 +231,7 @@ class PageController extends Controller {
     #[NoAdminRequired]
     #[PublicPage]
     #[NoCSRFRequired]
-    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = '', string $special = '1', string $all = '', string $names = ''): Response {
+    public function print(string $from = '', string $to = '', string $mine = '', string $drafts = '', string $people = '1', string $service = '', string $layout = 'table', string $paper = 'A4', string $orient = 'auto', string $services = '', string $mark = '1', string $each = '', string $pos = '', string $special = '1', string $all = '', string $names = '', string $time = '1', string $group = '', string $two = ''): Response {
         $uid = $this->access->uid();
         if ($uid === '') {
             return new RedirectResponse($this->url->linkToRoute(Application::APP_ID . '.access.login'));
@@ -299,7 +299,7 @@ class PageController extends Controller {
 
         // „Wer dient?“: eigenes schlichtes Blatt, unabhängig von der Einteilung der Dienste
         if ($layout === 'cast') {
-            return $this->printCast($uid, $f, $t, $fts, $tts, $paper === 'A3' ? 'A4' : $paper, $special !== '0', $all === '1', $castNames);
+            return $this->printCast($uid, $f, $t, $fts, $tts, $paper === 'A3' || $two === '1' ? 'A4' : $paper, $special !== '0', $all === '1', $castNames, $time !== '0', (int)$group, $two === '1');
         }
 
         // 1) Termine einsammeln
@@ -643,7 +643,7 @@ class PageController extends Controller {
      * Druckblatt „Wer dient?“: Datum, Veranstaltung und je Gruppe eine Spalte mit X. Der Hinweis eines Termins steht
      * quer über den freien Spalten, reine Hinweiszeilen über der ganzen Zeile.
      */
-    private function printCast(string $uid, string $f, string $t, int $fts, int $tts, string $paper, bool $withSpecial, bool $all, bool $names): Response {
+    private function printCast(string $uid, string $f, string $t, int $fts, int $tts, string $paper, bool $withSpecial, bool $all, bool $names, bool $time, int $only, bool $two): Response {
         $tz = $this->settings->timezone();
         $events = array_values(array_filter($this->plan->eventsFor($uid, $fts, $tts), fn ($e) => !$e['cancelled'] && !$e['allweek'] && ($withSpecial || !$e['special'])));
         // Veranstaltungen, bei denen im Zeitraum irgendwann jemand dient, erscheinen auch ohne Eintrag (Lücken sieht man so);
@@ -664,20 +664,35 @@ class PageController extends Controller {
             }
         }
         $groups = array_values($this->cast->groups());
+        $allGroups = $groups;
+        // nur eine Gruppe (z. B. zum Mitnehmen für den Chor): ihre Termine, daneben wer noch dient und der Hinweis
+        $one = $this->cast->groups()[$only] ?? null;
+        if ($one) {
+            $events = array_values(array_filter($events, fn ($e) => in_array($only, array_column($e['cast'], 'group'), true)));
+            $groups = [];
+        }
         $rows = [];
         $prevMonth = '';
         foreach ($events as $e) {
             $s = $local($e['start']);
             $half = (int)$s->format('H') < 12 ? 'vm.' : 'nm.';
             $title = $e['title'];
-            if (!$e['line'] && count($halves[$s->format('Y-m-d')]) > 1 && !preg_match('/\b[vn]m\.?$/u', $title)) {
+            if (!$time && !$e['line'] && count($halves[$s->format('Y-m-d')]) > 1 && !preg_match('/\b[vn]m\.?$/u', $title)) {
                 $title .= ' ' . $half;
             }
             $cells = [];
             $text = [];
             foreach ($e['cast'] as $c) {
                 $people = implode(', ', array_map(fn ($u) => $this->settings->displayName($u), $c['uids']));
-                if ($c['group']) {
+                if ($one) {
+                    if ($c['group'] === $only) {
+                        if ($names && $people !== '') {
+                            array_unshift($text, 'Leitung: ' . $people);
+                        }
+                    } else {
+                        $text[] = 'mit ' . ($c['group'] ? $c['name'] : $people);
+                    }
+                } elseif ($c['group']) {
                     $cells[$c['group']] = $names && $people !== '' ? $people : 'X';
                 } else {
                     $text[] = $people;
@@ -687,7 +702,7 @@ class PageController extends Controller {
                 $text[] = trim((string)$e['note']);
             }
             $month = $s->format('Y-m');
-            $row = ['newMonth' => $rows && $month !== $prevMonth, 'day' => self::WD[(int)$s->format('N')] . ' ' . $s->format('d.m.'), 'title' => $title, 'line' => $e['line'], 'text' => implode('; ', $text), 'cells' => [], 'span' => 0];
+            $row = ['newMonth' => $rows && $month !== $prevMonth, 'day' => self::WD[(int)$s->format('N')] . ' ' . $s->format('d.m.'), 'time' => $time && !$e['line'] ? $s->format('H:i') : '', 'title' => $title, 'line' => $e['line'], 'text' => implode('; ', $text), 'cells' => [], 'span' => 0];
             $prevMonth = $month;
             // Zellen bis zur letzten Gruppe mit Eintrag, danach der Text über den übrigen Spalten
             $last = -1;
@@ -709,7 +724,8 @@ class PageController extends Controller {
         Util::addStyle(Application::APP_ID, 'printview');
         Util::addScript(Application::APP_ID, 'print');
         return new TemplateResponse(Application::APP_ID, 'printcast', [
-            'title' => 'Dienstplan für ' . ($same ? '' : $m1 . ($a->format('Y') !== $b->format('Y') ? ' ' . $a->format('Y') : '') . '–') . $m2,
+            'title' => ($one ? $one['name'] . ' – ' : '') . 'Dienstplan für ' . ($same ? '' : $m1 . ($a->format('Y') !== $b->format('Y') ? ' ' . $a->format('Y') : '') . '–') . $m2,
+            'time' => $time, 'two' => $two, 'only' => $one ? $only : 0, 'allGroups' => array_map(fn ($g) => ['id' => $g['id'], 'name' => $g['name']], $allGroups),
             'groups' => array_column($groups, 'name'), 'rows' => $rows, 'from' => $f, 'to' => $t, 'paper' => $paper,
             'special' => $withSpecial, 'all' => $all, 'names' => $names,
             'backUrl' => $this->url->linkToRoute(Application::APP_ID . '.page.index'),

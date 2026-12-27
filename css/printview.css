@@ -292,7 +292,9 @@ body:has(#dp-print) #content, body:has(#dp-print) #content-vue { padding-top: 0 
 #dp-print .dp-castgrid th, #dp-print .dp-castgrid td { padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 #dp-print .dp-castgrid thead th { font-weight: 700; font-size: 12.5px; color: var(--muted); border-bottom: 1.5px solid var(--ink); }
 #dp-print .dp-castgrid tr { break-inside: avoid; }
-#dp-print .dp-castgrid tr.new-month td { border-top: 2px solid #6b7280; }
+/* Monatswechsel: deutliche Linie (an beiden Zeilen – sonst gewinnt am Bildschirm die dünne) */
+#dp-print .dp-castgrid tr.new-month > td { border-top: 2.5px solid var(--ink) !important; }
+#dp-print .dp-castgrid tr:has(+ tr.new-month) > td { border-bottom: 2.5px solid var(--ink) !important; }
 #dp-print .dp-castgrid .d { width: 1%; white-space: nowrap; font-weight: 700; padding-left: 0; padding-right: 12px; font-variant-numeric: tabular-nums; }
 #dp-print .dp-castgrid .t { width: 1%; min-width: 11em; padding-right: 10px; }
 #dp-print .dp-castgrid .t small { display: block; font-size: .85em; color: var(--muted); }
@@ -313,6 +315,21 @@ body:has(#dp-print) #content, body:has(#dp-print) #content-vue { padding-top: 0 
 #dp-print.paper-a5 .dp-castgrid th, #dp-print.paper-a5 .dp-castgrid td { padding: 3px 4px; }
 #dp-print.paper-a5 .dp-castgrid .d { padding-left: 0; }
 #dp-print.paper-a5 .dp-cast-title { font-size: 15px; margin-bottom: 6px; }
+
+#dp-print .dp-castgrid .d span { font-weight: 400; color: var(--muted); margin-left: 3px; }
+#dp-print .dp-castgrid .h { border-left: 1px solid var(--line); }
+/* zweimal untereinander auf A4: zwei gleich hohe Hälften, in der Mitte eine Schnittlinie */
+@media screen { #dp-print.is-two .dp-sheet-paper { width: 210mm; padding: 9mm !important; } }
+#dp-print.is-two .dp-half { height: 137.5mm; overflow: hidden; break-inside: avoid; }
+#dp-print.is-two .dp-half + .dp-half { border-top: 1px dashed #9ca3af; padding-top: 9mm; }
+#dp-print.is-two .dp-half:first-child { height: 139.5mm; padding-bottom: 8mm; }
+@media print { body:has(#dp-print) #content, body:has(#dp-print) #content-vue { padding-bottom: 0 !important; } body:has(#dp-print) { min-height: 0 !important; } }
+#dp-print.is-two .dp-castgrid { font-size: var(--cf, 13.5px); line-height: 1.15; }
+#dp-print.is-two .dp-castgrid thead th, #dp-print.is-two .dp-castgrid thead th.g { font-size: min(.93em, 12.5px); }
+#dp-print.is-two .dp-castgrid th, #dp-print.is-two .dp-castgrid td { padding-top: var(--cp, 5px); padding-bottom: var(--cp, 5px); }
+#dp-print.is-two .dp-cast-title { font-size: 17px; margin-bottom: 5px; padding-bottom: 4px; }
+#dp-print .dp-two-hint { max-width: 210mm; margin: 14px auto 0; padding: 10px 14px; border-radius: 10px; background: #fff7ed; border: 1px solid #fdba74; }
+@media print { #dp-print .dp-two-hint { display: none !important; } #dp-print.is-two { padding: 0 !important; } #dp-print.is-two .dp-sheet-paper { padding: 0 !important; margin: 0 auto !important; } }
 
 /* kurzes Blatt: der Nextcloud-Hintergrund darf unten nicht mitgedruckt werden */
 @media print {

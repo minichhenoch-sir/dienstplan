@@ -14,6 +14,25 @@
 				window.location.href = q.get('back') === 'app' ? root.dataset.app : root.dataset.back
 			})
 		}
+		// zweimal untereinander: so eng setzen, dass der Plan in eine Hälfte passt – geht das nicht, nur einmal drucken
+		if (root.classList.contains('is-two')) {
+			const halves = [...root.querySelectorAll('.dp-half')], inner = halves.map((x) => x.firstElementChild)
+			const fits = () => halves.every((x, i) => inner[i].getBoundingClientRect().bottom <= x.getBoundingClientRect().bottom - parseFloat(getComputedStyle(x).paddingBottom) - 4)
+			// erst die Zeilen enger, dann die Schrift kleiner (mindestens rund 7 pt)
+			let pad = 5, fs = 13.5
+			const set = () => { root.style.setProperty('--cp', pad + 'px'); root.style.setProperty('--cf', fs + 'px') }
+			set()
+			while (!fits() && (pad > 0.5 || fs > 9.1)) { if (pad > 2 || (fs <= 11 && pad > 0.5)) pad = Math.max(0.5, pad - 1); else fs = Math.round((fs - 0.3) * 10) / 10; set() }
+			if (!fits()) {
+				root.style.removeProperty('--cp'); root.style.removeProperty('--cf')
+				halves[1].remove()
+				root.classList.remove('is-two')
+				document.getElementById('dp-two-hint').hidden = false
+			}
+		}
+		// geänderte Überschrift gilt für beide Hälften
+		const heads = [...root.querySelectorAll('.dp-cast-title')]
+		heads.forEach((x) => x.addEventListener('input', () => heads.forEach((y) => { if (y !== x) y.textContent = x.textContent })))
 		// Blatt „Wer dient?“: Zeitraum, Papier und Haken
 		root.querySelectorAll('[data-param]').forEach((el) => el.addEventListener('change', () => {
 			const u = new URL(window.location.href)
@@ -22,6 +41,7 @@
 			u.searchParams.set(el.dataset.param, v)
 			// bis vor von: den anderen Wert mitziehen
 			if (el.type === 'date' && u.searchParams.get('from') > u.searchParams.get('to')) u.searchParams.set(el.dataset.param === 'from' ? 'to' : 'from', v)
+			if (['two', 'time', 'names'].includes(el.dataset.param)) { try { localStorage.setItem('dienstplan:cast_' + el.dataset.param, v) } catch (e) { /* egal */ } }
 			if (el.dataset.store) { try { localStorage.setItem(el.dataset.store, v) } catch (e) { /* egal */ } }
 			window.location.replace(u.toString())
 		}))

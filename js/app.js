@@ -3050,6 +3050,7 @@
 	/** Blatt „Wer dient?“ (A5/A4 hoch) */
 	function printCast(from, to) {
 		const q = new URLSearchParams({ layout: 'cast', from, to, paper: lsGet('dienstplan:printCastPaper', 'A4'), ret: '1', back: P.standalone || isStandalone() ? 'app' : 'page' })
+		for (const k of ['two', 'time', 'names']) { const v = lsGet('dienstplan:cast_' + k); if (v) q.set(k, v) }
 		saveUi()
 		window.location.href = P.base + '/print?' + q.toString()
 	}

@@ -1,5 +1,10 @@
 # Änderungen
 
+## 1.8.0 – 2026-12-27
+- **Druckblatt „Wer dient?“ zweimal auf A4:** Mit „2× auf A4“ steht der Plan zweimal untereinander auf einem Blatt, zum Durchschneiden. Die Zeilen werden dafür bei Bedarf enger und die Schrift kleiner; ist er zu lang, sagt die App das und druckt ihn einmal.
+- **Nur eine Gruppe:** z. B. ein Blatt nur mit den Terminen des Chors, mit Hinweis, wer noch dient – zum Mitnehmen für alle ohne Nextcloud.
+- **Uhrzeit** neben dem Datum (abschaltbar), deutliche Linie zwischen den Monaten.
+
 ## 1.7.0 – 2026-12-27
 - **Mehrere Personen pro Platz:** In den Einstellungen eines Dienstes steht bei jedem Platz die Personenzahl (z. B. „Ordner“ 3). In Karte, Kalender, Druck und Nextcloud-Kalender stehen die Namen in einer Zeile. Die Zahl lässt sich jederzeit ändern, bestehende Einteilungen bleiben.
 - **Feste Gruppen** (Mehr → Dienste → Feste Gruppen): Personen, die immer zusammen eingeteilt werden, wahlweise für einen bestimmten Platz. Kann jemand nicht, sucht die App nur für diese Person Ersatz.
