@@ -56,14 +56,14 @@ class CastService {
             foreach ($rows as $r) {
                 if ($r['group'] === 0) {
                     if ($r['uids']) {
-                        $out[$eid][] = ['group' => 0, 'name' => '', 'color' => null, 'uids' => $r['uids'], 'fixed' => true];
+                        $out[$eid][] = ['group' => 0, 'name' => '', 'color' => null, 'uids' => $r['uids'], 'fixed' => true, 'program' => false];
                     }
                     continue;
                 }
                 if (!($g = $groups[$r['group']] ?? null)) {
                     continue;
                 }
-                $out[$eid][] = ['group' => $g['id'], 'name' => $g['name'], 'color' => $g['color'], 'uids' => $r['uids'] ?: $g['leaders'], 'fixed' => (bool)$r['uids']];
+                $out[$eid][] = ['group' => $g['id'], 'name' => $g['name'], 'color' => $g['color'], 'uids' => $r['uids'] ?: $g['leaders'], 'fixed' => (bool)$r['uids'], 'program' => $r['program']];
             }
             if (isset($out[$eid])) {
                 // Gruppen in ihrer Reihenfolge, einzelne Personen zuletzt
@@ -112,7 +112,7 @@ class CastService {
         $p = [];
         foreach ($cast as $c) {
             $n = implode(', ', array_map(fn ($u) => $this->settings->displayName($u), $c['uids']));
-            $p[] = $c['group'] ? $c['name'] . ($n !== '' ? ' (' . $n . ')' : '') : $n;
+            $p[] = $c['group'] ? $c['name'] . ($n !== '' ? ' (' . $n . ')' : '') . (!empty($c['program']) ? ' mit Programm' : '') : $n;
         }
         return $p ? 'Es dienen: ' . implode(', ', $p) : '';
     }

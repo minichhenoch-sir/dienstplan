@@ -110,6 +110,34 @@ class Settings {
         $this->appConfig->setValueString(self::APP, 'cast_editors', json_encode(['managers' => $managers, 'leaders' => $leaders, 'people' => array_values($people)]));
     }
 
+    /** Welche Dienste darf eine Person am selben Termin zusammen übernehmen? @return array<int,array{0:int,1:int}> */
+    public function combine(): array {
+        $v = json_decode($this->appConfig->getValueString(self::APP, 'combine', '[]'), true);
+        return array_values(array_map(fn ($p) => [(int)$p[0], (int)$p[1]], array_filter(is_array($v) ? $v : [], fn ($p) => is_array($p) && count($p) === 2)));
+    }
+
+    public function setCombine(array $pairs): void {
+        $this->appConfig->setValueString(self::APP, 'combine', json_encode(array_values($pairs)));
+    }
+
+    /**
+     * Druckblatt „Wer dient?“: Regeln je Standardveranstaltung. mode: '' = drucken, 'cast' = nur, wenn jemand dient oder ein Hinweis
+     * dasteht, 'never' = nie; except: nicht an Tagen, an denen eine Veranstaltung mit diesem Text im Titel stattfindet.
+     * @return array<string,array{mode:string,except:string}>
+     */
+    public function castPrint(): array {
+        $v = json_decode($this->appConfig->getValueString(self::APP, 'cast_print', '{}'), true);
+        $out = [];
+        foreach (is_array($v) ? $v : [] as $title => $r) {
+            $out[(string)$title] = ['mode' => in_array($r['mode'] ?? '', ['cast', 'never'], true) ? $r['mode'] : '', 'except' => (string)($r['except'] ?? '')];
+        }
+        return $out;
+    }
+
+    public function setCastPrint(array $rules): void {
+        $this->appConfig->setValueString(self::APP, 'cast_print', json_encode((object)$rules));
+    }
+
     /** Gemeinsamer Kalender aller Dienste (ein Eintrag je Termin): Besitzer ('' = aus) und Freigaben */
     public function sharedAllOwner(): string {
         return $this->appConfig->getValueString(self::APP, 'shared_all_owner', '');

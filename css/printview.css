@@ -328,6 +328,12 @@ body:has(#dp-print) #content, body:has(#dp-print) #content-vue { padding-top: 0 
 #dp-print.is-two .dp-castgrid thead th, #dp-print.is-two .dp-castgrid thead th.g { font-size: min(.93em, 12.5px); }
 #dp-print.is-two .dp-castgrid th, #dp-print.is-two .dp-castgrid td { padding-top: var(--cp, 5px); padding-bottom: var(--cp, 5px); }
 #dp-print.is-two .dp-cast-title { font-size: 17px; margin-bottom: 5px; padding-bottom: 4px; }
+/* alles auf ein Blatt: gleiche Verkleinerung wie bei 2× auf A4 */
+#dp-print.is-small .dp-castgrid { font-size: var(--cf, 13.5px); line-height: 1.15; }
+#dp-print.is-small .dp-castgrid thead th, #dp-print.is-small .dp-castgrid thead th.g { font-size: min(.93em, 12.5px); }
+#dp-print.is-small .dp-castgrid th, #dp-print.is-small .dp-castgrid td { padding-top: var(--cp, 5px); padding-bottom: var(--cp, 5px); }
+#dp-print.is-small .dp-cast-title { font-size: 17px; margin-bottom: 5px; padding-bottom: 4px; }
+#dp-print .dp-cast-legend { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
 #dp-print .dp-two-hint { max-width: 210mm; margin: 14px auto 0; padding: 10px 14px; border-radius: 10px; background: #fff7ed; border: 1px solid #fdba74; }
 @media print { #dp-print .dp-two-hint { display: none !important; } #dp-print.is-two { padding: 0 !important; } #dp-print.is-two .dp-sheet-paper { padding: 0 !important; margin: 0 auto !important; } }
 

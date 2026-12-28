@@ -1009,3 +1009,10 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 #dienstplan .dp-castnote { margin-top: 4px; }
 #dienstplan .dp-castnote .dp-link { margin: 0; padding: 4px 2px; text-align: left; }
 #dienstplan .dp-castnote input { width: 100%; max-width: 420px; }
+
+/* ---- 1.9.0: Druck-Regeln, Plan anpassen */
+#dienstplan .dp-printrule { border-top: 1px solid var(--dp-border); padding: 8px 0; }
+#dienstplan .dp-printrule > summary { cursor: pointer; }
+#dienstplan .dp-rebal li { align-items: flex-start; }
+#dienstplan .dp-rebal li > span:last-child { text-align: right; }
+#dienstplan .dp-rebal s { color: var(--dp-muted); }

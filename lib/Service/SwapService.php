@@ -89,6 +89,9 @@ class SwapService {
         if (!$members[$uid]['active']) {
             return [$this->name($uid) . ' wird zurzeit nicht eingeteilt.'];
         }
+        if (!$this->teams->memberAt($uid, $sid, $ev)) {
+            return [$this->name($uid) . ' ist an diesem Tag nicht (mehr) dabei.'];
+        }
         if ($ev['cancelled']) {
             return ['Der Termin ist abgesagt.'];
         }
@@ -106,6 +109,9 @@ class SwapService {
                 continue;
             }
             foreach ($na[$o['id']] ?? [] as $osid => $a) {
+                if ($o['id'] === $ev['id'] && $this->teams->canCombine((int)$osid, $sid)) {
+                    continue; // diese beiden Dienste darf eine Person zusammen übernehmen
+                }
                 foreach ($a as $op => $ou) {
                     if ($ou === $uid && !self::inList([$o['id'], $osid, $op], $ignore) && !($o['id'] === $ev['id'] && $osid === $sid && $op === $pos)) {
                         $p[] = $this->name($uid) . ' hat zur selben Zeit schon einen Dienst.';

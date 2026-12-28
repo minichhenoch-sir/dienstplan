@@ -48,6 +48,7 @@ class ApiController extends Controller {
         private CastService $cast,
         private ChangeService $changes,
         private \OCP\IConfig $config,
+        private \OCA\Dienstplan\Service\RebalanceService $rebalance,
     ) {
         parent::__construct(Application::APP_ID, $request);
         // Nextcloud-Konto oder Dienstplan-Zugang (Person ohne Konto)
@@ -187,6 +188,8 @@ class ApiController extends Controller {
         $data['castEdit'] = ['mode' => $editable === null ? 'all' : ($editable ? 'own' : ''), 'groups' => $editable ?? []];
         if ($lead) {
             $data['castEditors'] = $this->settings->castEditors();
+            $data['castPrint'] = (object)$this->settings->castPrint();
+            $data['combine'] = array_map(fn ($k) => array_map('intval', explode('|', $k)), array_keys($this->teams->combinations()));
             foreach ($data['castEditors']['people'] as $u) {
                 $data['people'][$u] ??= $this->settings->displayName($u);
             }
@@ -509,6 +512,52 @@ class ApiController extends Controller {
         return new JSONResponse(['ok' => true]);
     }
 
+    /** Person ist erst ab bzw. nur bis zu einem Tag in diesem Dienst dabei (leer = unbegrenzt). */
+    #[NoAdminRequired]
+    public function saveMemberDates(int $serviceId, string $uid, string $from = '', string $until = ''): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        if (!$this->teams->isMember($uid, $serviceId)) {
+            return $this->bad('Die Person ist nicht in diesem Dienst.');
+        }
+        $f = self::date($from);
+        $u = self::date($until);
+        if ($f && $u && $u < $f) {
+            return $this->bad('Das Enddatum liegt vor dem Startdatum.');
+        }
+        $this->store->saveMemberRhythm($serviceId, $uid, ['from' => $f, 'until' => $u]);
+        $this->teams->reset();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Vorschlag: den schon verteilten Plan sparsam anpassen, weil diese Person dazukommt oder aufhört. */
+    #[NoAdminRequired]
+    public function rebalance(int $serviceId, string $uid): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        return new JSONResponse($this->rebalance->preview($serviceId, $uid));
+    }
+
+    /** Diesen Vorschlag übernehmen. */
+    #[NoAdminRequired]
+    public function applyRebalance(int $serviceId, array $changes = []): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $done = $this->rebalance->apply($serviceId, $changes);
+        if ($done === null) {
+            return $this->bad('Der Plan hat sich inzwischen geändert – bitte den Vorschlag neu erstellen.');
+        }
+        foreach ($done as [$id, $pos]) {
+            $this->swaps->slotChangedByManager($id, $serviceId, $pos, $this->uid);
+        }
+        $this->changes->settle($this->uid, array_column($done, 0));
+        $this->sync();
+        return new JSONResponse(['changed' => count($changes)]);
+    }
+
     /** Turnus-Reihenfolge eines Dienstes: uids in der gewünschten Reihenfolge (nicht genannte verlieren ihre Stelle). */
     #[NoAdminRequired]
     public function saveTurnus(int $serviceId, array $uids = []): JSONResponse {
@@ -800,6 +849,9 @@ class ApiController extends Controller {
         if (isset($b['special'])) {
             $data['special'] = (int)$b['special'] === 2 ? 2 : (self::bool($b['special']) ? 1 : 0);
         }
+        if (array_key_exists('print', $b)) {
+            $data['print'] = $b['print'] === null || $b['print'] === '' ? null : (self::bool($b['print']) ? 1 : 0);
+        }
         if (isset($b['cancelled'])) {
             $data['cancelled'] = self::bool($b['cancelled']) ? 1 : 0;
         }
@@ -935,6 +987,9 @@ class ApiController extends Controller {
             if ($e['id'] === $before['id'] && isset($data['note'])) {
                 $upd['note'] = $data['note'];
             }
+            if ($e['id'] === $before['id'] && array_key_exists('print', $data)) {
+                $upd['print'] = $data['print'];
+            }
             if ($timed) {
                 $day = $local($e['start'])->modify(($dayDelta >= 0 ? '+' : '') . $dayDelta . ' days')->format('Y-m-d');
                 $st = new \DateTimeImmutable("$day $newStart", $tz);
@@ -1068,7 +1123,8 @@ class ApiController extends Controller {
         $id = $this->store->saveGroup($id, ['name' => $name, 'color' => self::color($b['color'] ?? null),
             'leaders' => $this->peopleList($b['leaders'] ?? []), 'members' => $this->peopleList($b['members'] ?? []),
             'gid' => $gid !== '' && in_array($gid, array_column($this->settings->groupList(), 'id'), true) ? $gid : null,
-            'freeMembers' => self::bool($b['freeMembers'] ?? false)]);
+            'freeMembers' => self::bool($b['freeMembers'] ?? false),
+            'musician' => self::bool($b['musician'] ?? ($id ? $this->cast->groups()[$id]['musician'] : false))]);
         $this->cast->reset();
         $this->sync();
         return new JSONResponse(['id' => $id]);
@@ -1104,6 +1160,10 @@ class ApiController extends Controller {
         }
         $known = $this->cast->groups();
         $entries = [];
+        $program = [];
+        foreach ($this->store->casts([$eventId])[$eventId] ?? [] as $c) {
+            $program[$c['group']] = $c['program'];
+        }
         if ($editable !== null) {
             // Dirigenten ändern nur ihre eigenen Gruppen – alles andere bleibt, wie es ist
             foreach ($this->store->casts([$eventId])[$eventId] ?? [] as $c) {
@@ -1117,12 +1177,13 @@ class ApiController extends Controller {
             if (isset($known[$gid]) && ($editable === null || in_array($gid, $editable, true))) {
                 $uids = $this->peopleList($g['uids'] ?? []);
                 $entries[$gid] = $editable === null ? $uids : array_values(array_intersect($uids, $known[$gid]['leaders']));
+                $program[$gid] = array_key_exists('program', $g) ? self::bool($g['program']) : ($program[$gid] ?? false);
             }
         }
         if ($editable === null && ($p = $this->peopleList($people))) {
             $entries[0] = $p;
         }
-        $this->store->setCast($eventId, $entries);
+        $this->store->setCast($eventId, $entries, $program);
         $this->sync();
         $conflicts = $this->castConflicts($eventId);
         $this->reportConflicts($eventId, $conflicts);
@@ -1146,6 +1207,43 @@ class ApiController extends Controller {
         foreach ($to as $m => $lines) {
             $this->notify->send((string)$m, 'cast', 'Ersatz nötig: ' . $ev['title'] . ', ' . $this->notify->when($ev['start']), implode("\n", $lines), 'cast', (string)$eventId, false);
         }
+    }
+
+    /** Druck-Regeln je Standardveranstaltung für das Blatt „Wer dient?“ – Gesamtverantwortliche. @param array $rules [{title, mode, except}] */
+    #[NoAdminRequired]
+    public function saveCastPrint(array $rules = []): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        $out = [];
+        foreach (array_slice($rules, 0, 100) as $r) {
+            $title = mb_substr(trim((string)($r['title'] ?? '')), 0, 200);
+            $mode = in_array($r['mode'] ?? '', ['cast', 'never'], true) ? $r['mode'] : '';
+            $except = mb_substr(trim((string)($r['except'] ?? '')), 0, 100);
+            if ($title !== '' && ($mode !== '' || $except !== '')) {
+                $out[$title] = ['mode' => $mode, 'except' => $except];
+            }
+        }
+        $this->settings->setCastPrint($out);
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** Welche Dienste darf eine Person am selben Termin zusammen übernehmen? – Gesamtverantwortliche. @param array $pairs [[1, 2], …] */
+    #[NoAdminRequired]
+    public function saveCombine(array $pairs = []): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Nur Gesamtverantwortliche.');
+        }
+        $out = [];
+        foreach ($pairs as $p) {
+            $a = (int)($p[0] ?? 0);
+            $b = (int)($p[1] ?? 0);
+            if ($a !== $b && $this->teams->service($a) && $this->teams->service($b)) {
+                $out[min($a, $b) . '|' . max($a, $b)] = [min($a, $b), max($a, $b)];
+            }
+        }
+        $this->settings->setCombine(array_values($out));
+        return new JSONResponse(['ok' => true]);
     }
 
     /** Einstellen, wer eintragen darf, wer dient – Gesamtverantwortliche. */

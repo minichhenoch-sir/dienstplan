@@ -1,5 +1,13 @@
 # Änderungen
 
+## 1.9.0 – 2026-12-28
+- **Jemand kommt dazu oder hört auf:** Bei jedem Mitglied gibt es „Ab / bis“ (dabei ab, dabei bis). Ist der Plan schon verteilt, schlägt die App vor, wer mit wem wechselt – nur so viele Personen wie nötig, die Termine bleiben. Gespeichert wird erst mit „Übernehmen“. Auch beim Ausschalten und Entfernen einer Person wählbar. Wer neu dabei ist, muss frühere Dienste der anderen nicht nachholen.
+- **Mehrere Dienste gleichzeitig** (Mehr → Dienste): Gesamtverantwortliche legen fest, welche Dienste eine Person am selben Termin zusammen übernehmen darf. Die App teilt zuerst andere ein.
+- **Druckblatt „Wer dient?“ auf ein Blatt:** Zeilen und Schrift werden bei Bedarf kleiner, damit alles auf eine Seite passt (abschaltbar).
+- **Spalte „Musikanten“:** Je Gruppe einstellbar. Diese Gruppen teilen sich im Druck eine Spalte, in der Zeile steht, welche dient.
+- **Mit oder ohne Programm:** Je Termin und Gruppe ankreuzbar; im Druck mit (P) gekennzeichnet, auf Wunsch ohne.
+- **Was steht auf dem Druckblatt?** Je regelmäßiger Veranstaltung einstellbar: drucken, nur wenn jemand dient, oder nicht – und nicht an Tagen mit einer anderen Veranstaltung (z. B. Jugend). Einzelne Termine lassen sich immer oder nie drucken.
+
 ## 1.8.1 – 2026-12-28
 - **Behoben: Der Vorschlag für lange Zeiträume wurde nicht fertig.** Die App rechnete alles in einem Durchgang; auf langsameren Servern brach das ab, und der Plan blieb halb leer. Jetzt rechnet sie in Schritten von einigen Wochen, zeigt den Fortschritt in Prozent und versucht es nach einer Zeitüberschreitung mit kleineren Schritten noch einmal. Bricht ein Schritt trotzdem ab, bleibt für diese Wochen der bisherige Plan stehen.
 - **Behoben: Platz für eine Person blieb leer.** Passte eine feste Gruppe nicht mehr auf ihren Platz (z. B. nachdem er von 2 auf 1 Person gestellt wurde), wurde niemand eingeteilt. Jetzt werden diese Personen einzeln eingeteilt. Findet sich für einen Platz sonst niemand, kommt auch jemand aus einer festen Gruppe allein dran.

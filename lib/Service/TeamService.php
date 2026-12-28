@@ -93,7 +93,7 @@ class TeamService {
     }
 
     private static function rhythmPart(array $f): array {
-        return ['rhythmWeeks' => $f['rhythmWeeks'] ?? null, 'rhythmStart' => $f['rhythmStart'] ?? null, 'turnus' => $f['turnus'] ?? null];
+        return ['rhythmWeeks' => $f['rhythmWeeks'] ?? null, 'rhythmStart' => $f['rhythmStart'] ?? null, 'turnus' => $f['turnus'] ?? null, 'from' => $f['from'] ?? null, 'until' => $f['until'] ?? null];
     }
 
     /**
@@ -166,8 +166,29 @@ class TeamService {
         return sprintf('#%02x%02x%02x', (int)round(($r1 + $m) * 255), (int)round(($g1 + $m) * 255), (int)round(($b1 + $m) * 255));
     }
 
+    /** Dienste, die eine Person am selben Termin zusammen übernehmen darf: „1|2“ => true */
+    public function combinations(): array {
+        $out = [];
+        foreach ($this->settings->combine() as [$a, $b]) {
+            if ($a !== $b && $this->service($a) && $this->service($b)) {
+                $out[min($a, $b) . '|' . max($a, $b)] = true;
+            }
+        }
+        return $out;
+    }
+
+    public function canCombine(int $a, int $b): bool {
+        return isset($this->combinations()[min($a, $b) . '|' . max($a, $b)]);
+    }
+
     public function activeMembers(int $serviceId): array {
         return array_filter($this->members($serviceId), fn ($m) => $m['active']);
+    }
+
+    /** Gehört die Person am Tag dieses Termins zum Dienst („dabei ab … bis …“)? */
+    public function memberAt(string $uid, int $serviceId, array $ev): bool {
+        $m = $this->members($serviceId)[$uid] ?? null;
+        return $m !== null && (new Planner($this->service($serviceId), [$uid => $m], [], new Availability([], $this->settings->timezone()), new PlanContext(), $this->settings->timezone()))->inWindow($uid, $ev);
     }
 
     public function isMember(string $uid, int $serviceId): bool {

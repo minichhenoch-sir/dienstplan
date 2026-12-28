@@ -30,6 +30,26 @@
 				document.getElementById('dp-two-hint').hidden = false
 			}
 		}
+		// alles auf ein Blatt: gemessen wird in der Breite des Drucks
+		if (root.classList.contains('is-fit')) {
+			const sheet = root.querySelector('.dp-sheet-paper'), box = sheet.querySelector('.dp-half-in')
+			const m = +root.dataset.margin, mm = 96 / 25.4, a5 = root.classList.contains('paper-a5'), z = a5 ? 0.8 : 1 // A5 wird mit zoom .8 gedruckt
+			box.style.width = (+root.dataset.pw - 2 * m) / z + 'mm'
+			const fits = () => box.getBoundingClientRect().height <= (+root.dataset.ph - 2 * m) * mm / z - 8
+			if (!fits()) {
+				let pad = a5 ? 3 : 5, fs = a5 ? 10.5 : 13.5
+				const min = a5 ? 9.5 : 9
+				const set = () => { root.style.setProperty('--cp', pad + 'px'); root.style.setProperty('--cf', fs + 'px') }
+				root.classList.add('is-small')
+				set()
+				while (!fits() && (pad > 0.5 || fs > min)) { if (pad > 2 || (fs <= min + 1.5 && pad > 0.5)) pad = Math.max(0.5, pad - 0.5); else fs = Math.max(min, Math.round((fs - 0.3) * 10) / 10); set() }
+				if (!fits()) {
+					root.classList.remove('is-small')
+					document.getElementById('dp-fit-hint').hidden = false
+				}
+			}
+			box.style.width = ''
+		}
 		// geänderte Überschrift gilt für beide Hälften
 		const heads = [...root.querySelectorAll('.dp-cast-title')]
 		heads.forEach((x) => x.addEventListener('input', () => heads.forEach((y) => { if (y !== x) y.textContent = x.textContent })))
@@ -41,7 +61,7 @@
 			u.searchParams.set(el.dataset.param, v)
 			// bis vor von: den anderen Wert mitziehen
 			if (el.type === 'date' && u.searchParams.get('from') > u.searchParams.get('to')) u.searchParams.set(el.dataset.param === 'from' ? 'to' : 'from', v)
-			if (['two', 'time', 'names'].includes(el.dataset.param)) { try { localStorage.setItem('dienstplan:cast_' + el.dataset.param, v) } catch (e) { /* egal */ } }
+			if (['two', 'time', 'names', 'program', 'fit'].includes(el.dataset.param)) { try { localStorage.setItem('dienstplan:cast_' + el.dataset.param, v) } catch (e) { /* egal */ } }
 			if (el.dataset.store) { try { localStorage.setItem(el.dataset.store, v) } catch (e) { /* egal */ } }
 			window.location.replace(u.toString())
 		}))
@@ -123,7 +143,7 @@
 			if (saved !== null) return
 			for (const sheet of sheets) {
 				sheet.style.zoom = ''
-				const need = sheet.scrollWidth, have = root.clientWidth - 16
+				const need = sheet.scrollWidth + (sheet.scrollWidth > sheet.clientWidth ? parseFloat(getComputedStyle(sheet).paddingRight) : 0), have = root.clientWidth - 16
 				if (need > have && have > 200) sheet.style.zoom = String(Math.max(0.4, have / need))
 			}
 		}

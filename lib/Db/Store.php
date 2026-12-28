@@ -397,6 +397,8 @@ class Store {
             'rhythmWeeks' => $w === null || (int)$w <= 0 ? null : min(52, (int)$w),
             'rhythmStart' => preg_match('/^\d{4}-\d{2}-\d{2}$/', $st) ? $st : null,
             'turnus' => $t === null ? null : (int)$t,
+            'from' => ($r['date_from'] ?? null) ?: null,
+            'until' => ($r['date_until'] ?? null) ?: null,
         ];
     }
 
@@ -415,7 +417,8 @@ class Store {
         $this->deleteWhere('dp_members', ['service_id' => $serviceId, 'uid' => $uid]);
         $this->insert('dp_members', ['service_id' => $serviceId, 'uid' => $uid, 'experienced' => $experienced ? 1 : 0, 'active' => $active ? 1 : 0, 'manual' => $manual ? 1 : 0,
             'positions' => $positions ? json_encode(array_values($positions)) : null,
-            'rhythm_weeks' => $keep['rhythmWeeks'] ?? null, 'rhythm_start' => $keep['rhythmStart'] ?? null, 'turnus' => $keep['turnus'] ?? null]);
+            'rhythm_weeks' => $keep['rhythmWeeks'] ?? null, 'rhythm_start' => $keep['rhythmStart'] ?? null, 'turnus' => $keep['turnus'] ?? null,
+            'date_from' => $keep['from'] ?? null, 'date_until' => $keep['until'] ?? null]);
     }
 
     /**
@@ -423,7 +426,7 @@ class Store {
      * @param array{rhythmWeeks?:?int,rhythmStart?:?string,turnus?:?int} $d nur die genannten Felder ändern
      */
     public function saveMemberRhythm(int $serviceId, string $uid, array $d): void {
-        $cols = ['rhythmWeeks' => 'rhythm_weeks', 'rhythmStart' => 'rhythm_start', 'turnus' => 'turnus'];
+        $cols = ['rhythmWeeks' => 'rhythm_weeks', 'rhythmStart' => 'rhythm_start', 'turnus' => 'turnus', 'from' => 'date_from', 'until' => 'date_until'];
         $data = [];
         foreach ($cols as $k => $col) {
             if (array_key_exists($k, $d)) {
@@ -620,6 +623,8 @@ class Store {
             'special' => isset($r['special']) ? (int)$r['special'] >= 1 : null,
             // nur eine Hinweiszeile (z. B. „Jugendtreffen in Espelkamp“): geht im Druck über die ganze Zeile
             'line' => (int)($r['special'] ?? 0) === 2,
+            // Druckblatt „Wer dient?“: null = nach den Druck-Regeln, sonst immer bzw. nie
+            'print' => isset($r['print']) ? (int)$r['print'] === 1 : null,
             'svc' => [],
         ];
     }
@@ -869,14 +874,14 @@ class Store {
         foreach ($rows as $r) {
             $out[(int)$r['id']] = ['id' => (int)$r['id'], 'name' => $r['name'], 'color' => $r['color'] ?: null,
                 'leaders' => array_values(array_filter(self::json($r['leaders']), 'is_string')), 'members' => array_values(array_filter(self::json($r['members']), 'is_string')),
-                'gid' => $r['gid'] ?: null, 'freeMembers' => (int)$r['free_members'] === 1];
+                'gid' => $r['gid'] ?: null, 'freeMembers' => (int)$r['free_members'] === 1, 'musician' => (int)($r['musician'] ?? 0) === 1];
         }
         return $out;
     }
 
     public function saveGroup(?int $id, array $d): int {
         $data = ['name' => $d['name'], 'color' => $d['color'], 'leaders' => json_encode(array_values($d['leaders'])), 'members' => json_encode(array_values($d['members'])),
-            'gid' => $d['gid'], 'free_members' => $d['freeMembers'] ? 1 : 0];
+            'gid' => $d['gid'], 'free_members' => $d['freeMembers'] ? 1 : 0, 'musician' => !empty($d['musician']) ? 1 : 0];
         if ($id) {
             $this->update('dp_groups', $id, $data);
             return $id;
@@ -897,18 +902,21 @@ class Store {
             $res = $qb->select('*')->from('dp_cast')
                 ->where($qb->expr()->in('event_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))->executeQuery();
             while ($r = $res->fetch()) {
-                $out[(int)$r['event_id']][] = ['group' => (int)$r['group_id'], 'uids' => array_values(array_filter(self::json($r['uids']), 'is_string'))];
+                $out[(int)$r['event_id']][] = ['group' => (int)$r['group_id'], 'uids' => array_values(array_filter(self::json($r['uids']), 'is_string')), 'program' => (int)($r['program'] ?? 0) === 1];
             }
             $res->closeCursor();
         }
         return $out;
     }
 
-    /** @param array<int,string[]> $entries group_id (0 = einzelne Personen) => Personen (leer = alle Dirigenten der Gruppe) */
-    public function setCast(int $eventId, array $entries): void {
+    /**
+     * @param array<int,string[]> $entries group_id (0 = einzelne Personen) => Personen (leer = alle Dirigenten der Gruppe)
+     * @param array<int,bool> $program group_id => hat ein Programm
+     */
+    public function setCast(int $eventId, array $entries, array $program = []): void {
         $this->deleteWhere('dp_cast', ['event_id' => $eventId]);
         foreach ($entries as $gid => $uids) {
-            $this->insert('dp_cast', ['event_id' => $eventId, 'group_id' => (int)$gid, 'uids' => $uids ? json_encode(array_values($uids)) : null]);
+            $this->insert('dp_cast', ['event_id' => $eventId, 'group_id' => (int)$gid, 'uids' => $uids ? json_encode(array_values($uids)) : null, 'program' => !empty($program[$gid]) ? 1 : 0]);
         }
     }
 

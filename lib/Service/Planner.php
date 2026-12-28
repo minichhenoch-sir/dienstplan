@@ -367,6 +367,14 @@ class Planner {
             }));
         };
         $avail = $mkAvail();
+        $this->doubled = [];
+        foreach ($avail as $u) {
+            foreach ($group as $g) {
+                if ($this->ctx->servesAt($u, (int)$g['id'])) {
+                    $this->doubled[$u] = true;
+                }
+            }
+        }
         $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
         // viele Plätze oder feste Gruppen: Suche mit begrenzter Breite statt alle Möglichkeiten durchzuprobieren
         $wide = $this->n > 2 || $this->teams;
@@ -454,7 +462,7 @@ class Planner {
         $this->weekEntry = false;
         $this->countPairs(array_values($best));
         foreach ($group as $g) {
-            $this->ctx->addBusy($g['start'], $g['end'], array_values($best), !empty($g['allweek']));
+            $this->ctx->addBusy($g['start'], $g['end'], array_values($best), !empty($g['allweek']), (int)$g['id'], (int)($this->service['id'] ?? 0));
         }
         return ['assign' => $best, 'warnings' => $warnings];
     }
@@ -741,14 +749,57 @@ class Planner {
         return $w;
     }
 
+    /** Gehört die Person zu diesem Zeitpunkt zum Dienst („dabei ab … bis …“)? */
+    public function inWindow(string $uid, array $ev): bool {
+        $p = $this->people[$uid] ?? [];
+        if (empty($p['from']) && empty($p['until'])) {
+            return true;
+        }
+        $day = fn (int $ts) => (new \DateTimeImmutable('@' . $ts))->setTimezone($this->tz ?? new \DateTimeZone('Europe/Berlin'))->format('Y-m-d');
+        $first = $day(empty($ev['allweek']) ? $ev['start'] : $ev['end'] - 1);
+        return (empty($p['from']) || $first >= $p['from']) && (empty($p['until']) || $day($ev['start']) <= $p['until']);
+    }
+
+    /** Ist die Person in einer festen Gruppe, die zusammen eingeteilt wird? */
+    public function inTeam(string $uid): bool {
+        return isset($this->teamOf[$uid]);
+    }
+
+    /** @var array<string,float> */
+    private array $credit = [];
+    /** @var array<string,bool> wer am geplanten Termin schon einen anderen Dienst hat */
+    private array $doubled = [];
+
+    /**
+     * Wer erst ab einem Datum dabei ist, startet mit dem Durchschnitt der anderen bis dahin – sonst würde die Person so lange
+     * ständig eingeteilt, bis sie alle früheren Dienste der anderen aufgeholt hat.
+     */
+    private function creditOf(string $uid, int $start): float {
+        $from = $this->people[$uid]['from'] ?? null;
+        if (!$from) {
+            return 0.0;
+        }
+        if (isset($this->credit[$uid])) {
+            return $this->credit[$uid];
+        }
+        $ts = (new \DateTimeImmutable($from, $this->tz ?? new \DateTimeZone('Europe/Berlin')))->getTimestamp();
+        if ($start < $ts) {
+            return 0.0;
+        }
+        $n = fn ($u) => count(array_filter($this->starts[$u] ?? [], fn ($t) => $t < $ts));
+        $others = array_filter(array_map('strval', array_keys($this->people)), fn ($u) => $u !== $uid && (empty($this->people[$u]['from']) || $this->people[$u]['from'] < $from));
+        $mean = $others ? array_sum(array_map($n, $others)) / count($others) : 0.0;
+        return $this->credit[$uid] = max(0.0, $mean - $n($uid));
+    }
+
     public function canWork(string $uid, array $ev): bool {
         if (!isset($this->people[$uid])) {
             return false;
         }
-        if ($this->availability->blockingFor($uid, $ev)) {
+        if (!$this->inWindow($uid, $ev) || $this->availability->blockingFor($uid, $ev)) {
             return false;
         }
-        return !$this->ctx->overlaps($uid, $ev['start'], $ev['end'], !empty($ev['allweek']));
+        return !$this->ctx->overlaps($uid, $ev['start'], $ev['end'], !empty($ev['allweek']), (int)($ev['id'] ?? 0), (int)($this->service['id'] ?? 0));
     }
 
     /**
@@ -794,12 +845,15 @@ class Planner {
     }
 
     private function baseScore(string $uid, int $pos, int $start): float {
-        $c = $this->count[$uid] ?? 0;
+        $c = ($this->count[$uid] ?? 0) + $this->creditOf($uid, $start);
         $s = $this->rhythm === 'turnus' ? 0.0 : 10.0 * $c * $c; // gleichmäßige Anzahl (quadratisch: stark ausgleichend)
         $o = $this->rhythmOffset($uid, $start);
         if ($o !== null) {
             // „alle N Wochen“: zu früh deutlich schlechter, genau passend bzw. überfällig bevorzugt
             $s += $o < 0 ? 60.0 * -$o : -30.0 - 5.0 * min($o, 10);
+        }
+        if (isset($this->doubled[$uid])) {
+            $s += 150; // hat an diesem Termin schon einen anderen Dienst: erst die anderen fragen
         }
         $close = false;
         foreach ($this->weekEntry ? [] : ($this->groupStarts ?: [$start]) as $gs) {
@@ -849,7 +903,7 @@ class Planner {
                 if (!$this->canWork($u, $g)) {
                     $ok = false;
                     $b = $this->availability->blockingFor($u, $g);
-                    $why = $b ? ($b['cast'] ?? (!empty($b['calendar']) ? 'Kalender belegt' : 'abgemeldet')) : 'anderer Dienst zur selben Zeit';
+                    $why = !$this->inWindow($u, $g) ? 'an diesem Tag nicht (mehr) dabei' : ($b ? ($b['cast'] ?? (!empty($b['calendar']) ? 'Kalender belegt' : 'abgemeldet')) : 'anderer Dienst zur selben Zeit');
                     if (count($group) > 1) {
                         $why .= ' (' . date('d.m.', $g['start']) . ')';
                     }

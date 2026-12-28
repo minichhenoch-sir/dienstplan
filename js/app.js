@@ -687,6 +687,7 @@
 				const r = await act(() => api('POST', '/persons', { uid: p ? p.uid : '', name: name.value, email: mail.value, phone: phone.value, serviceId: p ? 0 : serviceId }),
 					p ? 'Gespeichert' : name.value.trim() + ' hinzugefügt')
 				if (r) closeSheet()
+				if (r && !p && serviceId && svcById(serviceId)) joined(svcById(serviceId), { uid: r.uid, name: r.name })
 			}, 'is-primary')))
 		setTimeout(() => name.focus(), 50)
 	}
@@ -787,7 +788,7 @@
 		if (!cast.length) return null
 		return h('div', { class: 'dp-cast' }, h('span', { class: 'dp-hint' }, 'Es dienen:'), ...cast.map((c) => {
 			const names = c.uids.map((u) => (u === me() ? 'du' : nameOf(u))).join(', ')
-			return h('span', { class: 'dp-svc-tag', style: { '--dp-svc': c.group ? castColor(c.group) : '#64748b' } }, c.group ? c.name + (names ? ` (${names})` : '') : names)
+			return h('span', { class: 'dp-svc-tag', style: { '--dp-svc': c.group ? castColor(c.group) : '#64748b' } }, c.group ? c.name + (names ? ` (${names})` : '') + (c.program ? ' · Programm' : '') : names)
 		}))
 	}
 
@@ -805,13 +806,13 @@
 	 * get() → { groups: [{id, uids}], people: [uid] }
 	 */
 	function castPicker(ev, onChange) {
-		const on = new Map(), people = []
-		for (const c of ev.cast || []) { if (c.group) on.set(c.group, c.fixed ? c.uids.slice() : []); else people.push(...c.uids) }
+		const on = new Map(), people = [], prog = new Set()
+		for (const c of ev.cast || []) { if (c.group && c.program) prog.add(c.group); if (c.group) on.set(c.group, c.fixed ? c.uids.slice() : []); else people.push(...c.uids) }
 		const el = h('div', { class: 'dp-castpick' })
 		let adding = false
 		const changed = () => { draw(); if (onChange) onChange(get()) }
 		const full = castMode() === 'all'
-		const get = () => ({ groups: [...on].map(([id, uids]) => ({ id, uids })), people: people.slice() })
+		const get = () => ({ groups: [...on].map(([id, uids]) => ({ id, uids, program: prog.has(id) })), people: people.slice() })
 		const draw = () => {
 			const groups = castGroups()
 			el.dpFill(
@@ -825,6 +826,12 @@
 					return h('div', { class: 'dp-castlead' }, h('span', { class: 'dp-hint' }, g.name + ' leitet:'),
 						h('div', { class: 'dp-seg' }, opt('alle', [], !cur.length), ...g.leaders.map((u) => opt(nameOf(u), [u], cur.length === 1 && cur[0] === u))))
 				}),
+				// hat die Gruppe an diesem Termin ein Programm?
+				on.size ? h('div', { class: 'dp-castlead' }, h('span', { class: 'dp-hint' }, 'mit Programm:'), ...groups.filter((g) => on.has(g.id)).map((g) => {
+					const cb = h('input', { type: 'checkbox', checked: prog.has(g.id), disabled: !canCastGroup(g.id) })
+					cb.addEventListener('change', () => { if (cb.checked) prog.add(g.id); else prog.delete(g.id); changed() })
+					return h('label', { class: 'dp-mini-switch' }, cb, h('span', {}, g.name))
+				})) : null,
 				adding ? userSearch((u) => { remember(u); adding = false; if (!people.includes(u.uid)) people.push(u.uid); changed() }, 'Einzelne Person suchen …', true, true) : null)
 		}
 		draw()
@@ -898,7 +905,7 @@
 		const n = ui.castMore || 12
 		const saveCast = (ev, val) => {
 			// Anzeige sofort anpassen, im Hintergrund speichern
-			ev.cast = [...val.groups.map((g) => { const x = groups.find((y) => y.id === g.id); return { group: g.id, name: x.name, color: x.color, uids: g.uids.length ? g.uids : x.leaders, fixed: !!g.uids.length } }),
+			ev.cast = [...val.groups.map((g) => { const x = groups.find((y) => y.id === g.id); return { group: g.id, name: x.name, color: x.color, uids: g.uids.length ? g.uids : x.leaders, fixed: !!g.uids.length, program: !!g.program } }),
 				...(val.people.length ? [{ group: 0, name: '', color: null, uids: val.people, fixed: true }] : [])]
 			clearTimeout(castTimer)
 			castQueue[ev.id] = (castQueue[ev.id] || Promise.resolve()).then(() => api('POST', '/cast', Object.assign({ eventId: ev.id }, val))).then((r) => {
@@ -928,10 +935,36 @@
 			!isLead() ? null : h('section', { class: 'dp-card' }, h('div', { class: 'dp-card-head' }, h('h3', {}, 'Gruppen'), btn('+ Neue Gruppe', () => groupSheet(null), 'is-small is-primary')),
 				groups.length ? h('ul', { class: 'dp-list' }, ...groups.map((g) => h('li', {}, h('i', { class: 'dp-dot', style: { background: castColor(g.id) } }),
 					h('span', { class: 'dp-grow' }, h('strong', {}, g.name), h('div', { class: 'dp-hint' }, (g.leaders.length ? 'Leitung: ' + g.leaders.map(nameOf).join(', ') : 'Noch niemand als Leitung eingetragen')
+						+ (g.musician ? ' · Druck: Spalte „Musikanten“' : '')
 						+ (g.freeMembers ? ` · Mitglieder auch befreit (${(g.members || []).length}${g.gid ? ' + Nextcloud-Gruppe' : ''})` : ''))),
 					btn('Ändern', () => groupSheet(g), 'is-small')))) : null,
 				suggest.length ? h('div', { class: 'dp-chips' }, ...suggest.map((x) => h('button', { type: 'button', class: 'dp-chipbtn', onclick: () => groupSheet(null, x) }, '+ ' + x))) : null),
+			isLead() ? castPrintCard(all) : null,
 			isLead() ? castEditorsCard() : null]
+	}
+	/** Druck-Regeln: welche regelmäßigen Termine auf dem Blatt „Wer dient?“ stehen */
+	function castPrintCard(all) {
+		const rules = Object.assign({}, S().castPrint || {})
+		const titles = [...new Set([...(B.series || []).filter((s) => s.kind !== 'week' && !s.special).map((s) => s.title), ...Object.keys(rules)])]
+		if (!titles.length) return null
+		const listId = 'dp-print-except'
+		const save = () => act(() => api('POST', '/cast/print', { rules: Object.entries(rules).map(([title, r]) => Object.assign({ title }, r)) }), 'Gespeichert')
+		return h('section', { class: 'dp-card' }, h('h3', {}, 'Was steht auf dem Druckblatt?'),
+			h('p', { class: 'dp-hint' }, 'Für jede regelmäßige Veranstaltung. Die Termine selbst bleiben, sie werden nur nicht gedruckt. Einzelne Termine: Bearbeiten → Weitere Optionen → „Auf dem Druckblatt“.'),
+			h('datalist', { id: listId }, ...[...new Set(all.map((e) => e.title))].map((t) => h('option', { value: t }))),
+			...titles.map((t) => {
+				const r = rules[t] || { mode: '', except: '' }
+				const mode = h('select', {}, h('option', { value: '' }, 'drucken'), h('option', { value: 'cast' }, 'nur drucken, wenn jemand dient oder ein Text dasteht'), h('option', { value: 'never' }, 'nicht drucken'))
+				mode.value = r.mode
+				const except = h('input', { type: 'text', maxlength: 100, value: r.except, placeholder: 'z. B. Jugend', list: listId })
+				const fEx = field('aber nicht an Tagen mit (Teil des Titels genügt)', except, 'is-wide')
+				const sync = () => { fEx.style.display = mode.value === 'never' ? 'none' : '' }
+				const change = () => { rules[t] = { mode: mode.value, except: except.value.trim() }; sync(); save() }
+				mode.addEventListener('change', change); except.addEventListener('change', change); sync()
+				const state = { '': 'wird gedruckt', cast: 'nur, wenn jemand dient', never: 'wird nicht gedruckt' }[r.mode] + (r.except && r.mode !== 'never' ? `, nicht an Tagen mit „${r.except}“` : '')
+				return h('details', { class: 'dp-printrule', open: ui.printRule === t, ontoggle: (e) => { if (e.currentTarget.open) ui.printRule = t; else if (ui.printRule === t) ui.printRule = null } },
+					h('summary', {}, h('strong', {}, t), h('span', { class: 'dp-hint' }, ' ' + state)), h('div', { class: 'dp-form' }, field('Auf dem Druckblatt', mode, 'is-wide'), fEx))
+			}))
 	}
 	/** Wer darf eintragen, wer dient? */
 	function castEditorsCard() {
@@ -952,6 +985,7 @@
 		const leaders = g ? g.leaders.slice() : [], members = g ? (g.members || []).slice() : []
 		const col = colorPicker(g ? g.color : null, g ? castColor(g.id) : SERIES_COLORS[(castGroups().length + 5) % SERIES_COLORS.length])
 		const free = h('input', { type: 'checkbox', checked: !!(g && g.freeMembers) })
+		const mus = h('input', { type: 'checkbox', checked: g ? !!g.musician : /gitarre|streicher|posaun|flöte|orchester|musik/i.test(preset) })
 		const gid = h('select', {}, h('option', { value: '' }, '– keine –'), ...(S().groups || []).map((x) => h('option', { value: x.id }, x.name)))
 		gid.value = (g && g.gid) || ''
 		const memBox = h('div', {}, h('div', { class: 'dp-sub' }, 'Mitglieder'), peopleField(members, null, 'Mitglied suchen …'), h('div', { class: 'dp-form' }, field('und alle aus der Nextcloud-Gruppe', gid, 'is-wide')))
@@ -961,11 +995,12 @@
 			h('div', { class: 'dp-form' }, field('Name', name, 'is-wide')),
 			h('div', { class: 'dp-sub' }, 'Dirigenten bzw. Leitung (immer befreit)'), peopleField(leaders, null, 'Person suchen …'),
 			h('label', { class: 'dp-switch' }, free, h('span', {}, 'Auch die Mitglieder von anderen Diensten befreien')), memBox,
+			h('label', { class: 'dp-switch' }, mus, h('span', {}, 'Im Druck in der gemeinsamen Spalte „Musikanten“ (z. B. Gitarre, Streicher)')),
 			h('details', { class: 'dp-more-opts' }, h('summary', {}, 'Farbe'), col.el),
 			h('div', { class: 'dp-row-end' },
 				g ? btn('Löschen', async () => { if (await ask('Gruppe löschen?', `„${g.name}“ löschen? Sie verschwindet auch aus allen Terminen.`, 'Löschen', true)) act(() => api('DELETE', '/groups/' + g.id), 'Gelöscht') }, 'is-danger') : null,
 				btn('Speichern', async () => {
-					const r = await act(() => api('POST', '/groups', { id: g ? g.id : 0, name: name.value, color: col.get(), leaders, members, gid: gid.value, freeMembers: free.checked }), 'Gespeichert')
+					const r = await act(() => api('POST', '/groups', { id: g ? g.id : 0, name: name.value, color: col.get(), leaders, members, gid: gid.value, freeMembers: free.checked, musician: mus.checked }), 'Gespeichert')
 					if (r) closeSheet()
 				}, 'is-primary')))
 	}
@@ -2065,6 +2100,9 @@
 		linkTimes(st, en)
 		const week = h('input', { type: 'checkbox', checked: !!ev.allweek })
 		const special = specialSelect(isNew ? 1 : ev.line ? 2 : ev.special ? 1 : 0, true)
+		const prBefore = isNew || ev.print === null || ev.print === undefined ? '' : ev.print ? '1' : '0'
+		const pr = h('select', {}, h('option', { value: '' }, 'automatisch (nach den Druck-Regeln)'), h('option', { value: '1' }, 'immer drucken'), h('option', { value: '0' }, 'nicht drucken'))
+		pr.value = prBefore
 		const fCastRef = { el: null }
 		const fSt = field('Beginn', st), fEn = field('Ende', en)
 		const fDate = field(ev.allweek ? 'Woche ab (Montag)' : 'Datum', date)
@@ -2083,7 +2121,7 @@
 		const pick = servicePicker(isNew ? (svcAll() ? services().map((s) => s.id) : ui.svcs.slice()).filter((id) => preset.allweek || !isWeekSvc(id)) : current)
 		// neuer Termin: nur anlegen – oder anlegen, gleich einteilen und im Kalender ansehen (Leiste mit „Freigeben“)
 		const createEvent = async (withPlan) => {
-			const body = { id: 0, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), special: +special.value, scope: 'one' }
+			const body = { id: 0, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), special: +special.value, print: pr.value, scope: 'one' }
 			const r = await act(async () => { const x = await api('POST', '/events', body); await saveCastOf(x.id); return x }, withPlan ? null : 'Angelegt')
 			if (!r) return
 			closeSheet()
@@ -2100,8 +2138,8 @@
 				fCast,
 				h('div', { class: 'dp-field is-wide' }, h('span', {}, 'Welche Dienste werden gebraucht? (keiner = nur für „Wer dient?“)'), pick.el)),
 			!isNew ? h('p', { class: 'dp-hint' }, 'Wird ein Dienst abgewählt, geht dessen Einteilung für diesen Termin verloren.') : null,
-			h('details', { class: 'dp-more-opts', open: !!ev.allweek || !!preset.allweek }, h('summary', {}, 'Weitere Optionen (Standard/Sonder, ganze Woche, Farbe)'),
-				h('div', { class: 'dp-form' }, field('Unter „Wer dient?“', special, 'is-wide')),
+			h('details', { class: 'dp-more-opts', open: !!ev.allweek || !!preset.allweek }, h('summary', {}, 'Weitere Optionen (Standard/Sonder, Druck, ganze Woche, Farbe)'),
+				h('div', { class: 'dp-form' }, field('Unter „Wer dient?“', special, 'is-wide'), field('Auf dem Druckblatt „Wer dient?“', pr, 'is-wide')),
 				h('label', { class: 'dp-switch' }, week, h('span', {}, 'Ganze Woche (Mo–So, ohne Uhrzeit) – z. B. Wochendienst')),
 				h('div', { class: 'dp-field is-wide' }, h('span', {}, ev.series !== null ? 'Farbe („A“ = Farbe des regelmäßigen Termins)' : 'Farbe'), col.el)),
 			h('div', { class: 'dp-row-end' },
@@ -2112,6 +2150,7 @@
 				isNew ? null : btn('Speichern', async () => {
 					const body = { id: ev.id, title: title.value, date: date.value, start: st.value, end: en.value, allweek: week.checked, note: note.value, color: col.get(), services: pick.get(), scope: 'one' }
 					if (+special.value !== (ev.line ? 2 : ev.special ? 1 : 0)) body.special = +special.value
+					if (pr.value !== prBefore) body.print = pr.value
 					// Termin aus einer Reihe: fragen, für welche Termine die Änderung gilt (wie in Outlook)
 					if (!isNew && ev.series !== null) {
 						const same = (a, b) => JSON.stringify(a.slice().sort()) === JSON.stringify(b.slice().sort())
@@ -2564,9 +2603,59 @@
 		}, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), s.name))))
 		const s = list.find((x) => x.id === ui.svcEdit)
 		out.push(serviceDetail(s))
+		if (isLead() && services().length > 1) out.push(combineCard())
 		return out
 	}
 
+	/** Welche Dienste darf eine Person am selben Termin zusammen übernehmen? */
+	function combineCard() {
+		const pairs = (S().combine || []).map((p) => p.slice())
+		const nm = (id) => (svcById(id) || {}).name || '?'
+		const save = (list) => act(() => api('POST', '/combine', { pairs: list }), 'Gespeichert')
+		const sel = (i) => { const el = h('select', {}, ...services().map((s) => h('option', { value: s.id }, s.name))); el.value = String(services()[i].id); return el }
+		const a = sel(0), b = sel(1)
+		return h('section', { class: 'dp-card' }, h('h3', {}, 'Mehrere Dienste gleichzeitig'),
+			h('p', { class: 'dp-hint' }, 'Diese Dienste darf eine Person am selben Termin zusammen übernehmen, z. B. Technik und Schlüsseldienst. Die App fragt zuerst andere und teilt nur doppelt ein, wenn es sonst eng wird. Alles andere bleibt ausgeschlossen.'),
+			pairs.length ? h('ul', { class: 'dp-list' }, ...pairs.map((p, i) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, nm(p[0])), ' + ', h('strong', {}, nm(p[1]))),
+				btn('Löschen', () => save(pairs.filter((_, j) => j !== i)), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Noch nichts erlaubt: Jede Person hat je Termin höchstens einen Dienst.'),
+			h('div', { class: 'dp-form' }, field('Dienst', a), field('zusammen mit', b), h('div', { class: 'dp-field' }, h('span', {}, ' '), btn('Erlauben', () => {
+				if (a.value === b.value) { toast('Bitte zwei verschiedene Dienste wählen.', true); return }
+				save([...pairs, [+a.value, +b.value]])
+			}, 'is-primary'))))
+	}
+
+	/** Dabei ab / bis – danach den schon verteilten Plan sparsam anpassen (erst als Vorschlag) */
+	function datesSheet(s, p, preset = null) {
+		const from = h('input', { type: 'date', value: preset ? preset.from || '' : p.from || '' })
+		const until = h('input', { type: 'date', value: p.until || '' })
+		openSheet(`${p.name} – „${s.name}“`,
+			h('p', { class: 'dp-text' }, preset ? `Ab wann ist ${p.name} dabei? Ab diesem Tag wird fair mit eingeteilt, ohne frühere Dienste der anderen nachzuholen.` : 'Von wann bis wann ist die Person in diesem Dienst? Leer = unbegrenzt.'),
+			h('div', { class: 'dp-form' }, field('Dabei ab', from), field('Dabei bis (letzter Tag)', until)),
+			h('p', { class: 'dp-hint' }, 'Ist der Plan für diese Zeit schon verteilt, schlägt die App danach vor, wer mit wem wechselt – nur so viel wie nötig. Die Termine bleiben, wie sie sind.'),
+			h('div', { class: 'dp-row-end' }, btn('Speichern', async () => {
+				const r = await act(() => api('POST', '/members/dates', { serviceId: s.id, uid: p.uid, from: from.value, until: until.value }), 'Gespeichert')
+				if (r) await rebalanceSheet(s, p, true)
+			}, 'is-primary')))
+	}
+	async function rebalanceSheet(s, p, quiet = false) {
+		busy(true)
+		let r
+		try { r = await api('POST', '/plan/rebalance', { serviceId: s.id, uid: p.uid }) } catch (e) { toast(e.message, true); closeSheet(); return } finally { busy(false) }
+		if (!r.changes.length) { closeSheet(); renderView(); if (!quiet) toast('Am Plan muss nichts geändert werden.'); return }
+		const open = r.changes.filter((c) => !c.new).length, pub = r.changes.filter((c) => c.published).length
+		openSheet('Vorschlag: Plan anpassen',
+			h('p', { class: 'dp-text' }, `${r.changes.length} ${r.changes.length === 1 ? 'Platz wechselt' : 'Plätze wechseln'} in „${s.name}“, alles andere bleibt.` + (r.count ? ` ${p.name} hat danach ${r.count} Dienst${r.count === 1 ? '' : 'e'}.` : '')),
+			open ? h('p', { class: 'dp-warn-text' }, `Für ${open} ${open === 1 ? 'Platz' : 'Plätze'} gibt es keinen passenden Ersatz – ${open === 1 ? 'er wird' : 'sie werden'} offen.`) : null,
+			h('ul', { class: 'dp-list dp-rebal' }, ...r.changes.map((c) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, c.week ? 'Woche ab ' + fmtDay(c.start) : fmtDay(c.start)), ' ' + (c.week ? '' : c.title), h('div', { class: 'dp-hint' }, c.label)),
+				h('span', {}, h('s', {}, c.oldName || 'offen'), ' → ', h('strong', {}, c.newName || 'offen'))))),
+			h('p', { class: 'dp-hint' }, pub ? 'Freigegebene Dienste bleiben freigegeben. Die Betroffenen erfahren es erst, wenn du die Änderungen verschickst.' : 'Diese Termine sind noch Entwurf.'),
+			h('div', { class: 'dp-row-end' }, btn('Nicht ändern', () => { closeSheet(); renderView() }, 'is-ghost'), btn('Übernehmen', async () => {
+				if (await act(() => api('POST', '/plan/rebalance/apply', { serviceId: s.id, changes: r.changes }), 'Plan angepasst')) { closeSheet(); renderView() }
+			}, 'is-primary')))
+	}
+
+	/** Neu im Dienst: Wird er schon eingeteilt, gleich fragen, ab wann die Person dabei ist */
+	const joined = (s, u) => { if (allEvents(true).some((e) => (e.parts || []).some((x) => x.service === s.id && Object.keys(assignOf(x)).length))) datesSheet(s, u, { from: todayIso() }) }
 	/** Künftige Plätze einer Person in einem Dienst (auch Entwürfe; nächste 6 Monate) */
 	const futureCount = (sid, uid) => allEvents(true).filter((e) => !e.cancelled && e.end * 1000 > Date.now())
 		.reduce((n, e) => n + (e.parts || []).filter((x) => x.service === sid).reduce((m, x) => m + Object.values(assignOf(x)).filter((u) => u === uid).length, 0), 0)
@@ -2574,7 +2663,7 @@
 	const askFree = (s, p, title, verb) => {
 		const n = futureCount(s.id, p.uid)
 		return choose(title, `${p.name} ist in „${s.name}“ noch ${n}-mal eingeteilt. Was soll mit ${n === 1 ? 'diesem Platz' : 'diesen Plätzen'} passieren?`,
-			[['free', `${verb} und ${n === 1 ? 'Platz' : n + ' Plätze'} frei machen`, 'is-primary'], ['keep', `${verb}, Einteilung bleibt`], ['', 'Abbrechen', 'is-ghost']])
+			[['spread', `${verb} und neu verteilen (erst Vorschlag)`, 'is-primary'], ['free', `${verb} und ${n === 1 ? 'Platz' : n + ' Plätze'} frei machen`], ['keep', `${verb}, Einteilung bleibt`], ['', 'Abbrechen', 'is-ghost']])
 	}
 
 	function serviceDetail(s) {
@@ -2611,6 +2700,7 @@
 					if (!c) return
 					actv.checked = false
 					if (c === 'free') { syncPos(); if (await act(() => api('POST', '/members/free', { serviceId: s.id, uid: p.uid }))) saveP(); return }
+					if (c === 'spread') { syncPos(); if (await saveP()) await rebalanceSheet(s, p); return }
 				}
 				if (actv.checked && !savedPos.some((x) => gp.includes(x))) savedPos = gp.slice()
 				syncPos(); saveP()
@@ -2644,9 +2734,11 @@
 					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (kindsOf(s).length > 1 ? ' · ' + kindsOf(s).map((k) => `${k.name} ${k.slots.reduce((n, q) => n + (x.pos[q - 1] || 0), 0)}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
 					posBoxes.length ? h('div', { class: 'dp-member-pos', title: 'Welche Plätze diese Person übernehmen kann' }, h('span', { class: 'dp-hint' }, 'Plätze:'),
 						...posBoxes.map((b) => h('label', { class: 'dp-mini-switch' + (gp.includes(b.i) ? '' : ' is-na'), title: gp.includes(b.i) ? '' : 'Über die Gruppe nicht freigegeben' }, b.el, h('span', {}, s.positions[b.i - 1])))) : null,
+					p.from || p.until ? h('div', { class: 'dp-hint' }, 'dabei ' + [p.from ? 'ab ' + fmtIso(p.from) : '', p.until ? 'bis ' + fmtIso(p.until) : ''].filter(Boolean).join(' ')) : null,
 					rhythmEl),
 				s.newbieRule ? h('label', { class: 'dp-mini-switch' }, exp, h('span', {}, 'erfahren')) : null,
 				h('label', { class: 'dp-mini-switch' }, actv, h('span', {}, 'aktiv')),
+				btn('Ab / bis', () => datesSheet(s, p), 'is-small is-ghost'),
 				p.external ? btn('Bearbeiten', () => personSheet(p), 'is-small is-ghost') : null,
 				!p.inGroup ? btn('Entfernen', async () => {
 					const n = futureCount(s.id, p.uid)
@@ -2656,6 +2748,7 @@
 					}
 					const c = await askFree(s, p, 'Aus dem Dienst entfernen?', 'Entfernen')
 					if (!c) return
+					if (c === 'spread') { if (await act(() => api('POST', '/members/remove', { serviceId: s.id, uid: p.uid }), 'Entfernt')) await rebalanceSheet(s, p); return }
 					act(async () => { if (c === 'free') await api('POST', '/members/free', { serviceId: s.id, uid: p.uid }); return api('POST', '/members/remove', { serviceId: s.id, uid: p.uid }) }, c === 'free' ? 'Entfernt – die Plätze sind frei' : 'Entfernt')
 				}, 'is-small is-ghost') : null)
 		})
@@ -2681,7 +2774,7 @@
 			h('section', { class: 'dp-card' }, h('h3', {}, `Mitglieder (${s.members.length})`),
 				s.members.length ? h('ul', { class: 'dp-list' }, ...rows) : h('p', { class: 'dp-hint' }, 'Noch niemand: Gruppe wählen (Einstellungen) oder Personen direkt hinzufügen.'),
 				h('div', { class: 'dp-sub' }, 'Person direkt hinzufügen'),
-				online ? userSearch((u) => act(() => api('POST', '/members', { serviceId: s.id, uid: u.uid, experienced: true, active: true }), u.name + ' hinzugefügt'), 'Name suchen …', true) : h('p', { class: 'dp-hint' }, 'Offline nicht möglich.'),
+				online ? userSearch(async (u) => { if (await act(() => api('POST', '/members', { serviceId: s.id, uid: u.uid, experienced: true, active: true }), u.name + ' hinzugefügt')) joined(s, u) }, 'Name suchen …', true) : h('p', { class: 'dp-hint' }, 'Offline nicht möglich.'),
 				online ? h('div', { class: 'dp-row-start' }, btn('+ Person ohne Nextcloud-Konto', () => personSheet(null, s.id), 'is-small')) : null,
 				turnus ? h('p', { class: 'dp-hint' }, 'Turnus: Die Mitglieder kommen in dieser Reihenfolge dran (▲▼ zum Ändern), nach dem letzten wieder der erste. Wer nicht kann, wird übersprungen. Diese Reihenfolge gilt auch im Druck.') : null,
 				byWeeks ? h('p', { class: 'dp-hint' }, `Rhythmus je Person: leeres Feld = Vorgabe des Dienstes (alle ${s.rhythmWeeks || 6} Wochen). Mit Datum gilt ein fester Plan ab diesem Tag (z. B. alle 6 Wochen ab 7.12.), sonst zählt der Abstand zum letzten Dienst.`) : null,
@@ -3086,7 +3179,7 @@
 	/** Blatt „Wer dient?“ (A5/A4 hoch) */
 	function printCast(from, to) {
 		const q = new URLSearchParams({ layout: 'cast', from, to, paper: lsGet('dienstplan:printCastPaper', 'A4'), ret: '1', back: P.standalone || isStandalone() ? 'app' : 'page' })
-		for (const k of ['two', 'time', 'names']) { const v = lsGet('dienstplan:cast_' + k); if (v) q.set(k, v) }
+		for (const k of ['two', 'time', 'names', 'program', 'fit']) { const v = lsGet('dienstplan:cast_' + k); if (v) q.set(k, v) }
 		saveUi()
 		window.location.href = P.base + '/print?' + q.toString()
 	}
