@@ -337,8 +337,41 @@
 		}
 		let data = {}
 		try { data = await r.json() } catch (e) { /* leer */ }
-		if (!r.ok) throw new Error(data.error || ('Fehler ' + r.status))
+		if (!r.ok) throw Object.assign(new Error(data.error || ('Fehler ' + r.status)), { status: r.status })
 		return data
+	}
+
+	/**
+	 * Vorschlag in Schritten berechnen (je einige Wochen): So bricht auch ein ganzes Jahr nicht an der Zeitgrenze des Servers ab.
+	 * Jeder Schritt soll wenige Sekunden dauern – langsame Server bekommen kleinere Schritte.
+	 */
+	async function proposeSteps(from, to, services, keepManual, includePublished) {
+		const total = { planned: 0, kept: 0, incomplete: 0, manualKept: 0, unpublished: 0 }
+		const { weeks } = await api('POST', '/plan/prepare', { from, to, services })
+		let size = 2, tries = 0, i = 0
+		const wait = (ms) => new Promise((ok) => setTimeout(ok, ms))
+		while (i < weeks.length) {
+			if (busyEl) busyEl.textContent = `Vorschlag wird berechnet … ${Math.round(i / weeks.length * 100)} %`
+			const t = Date.now()
+			try {
+				const r = await api('POST', '/plan/propose', { from, to, services, keepManual, includePublished, events: weeks.slice(i, i + size).flat(), later: weeks.slice(i + size).flat() })
+				for (const k in total) total[k] += r[k] || 0
+				i += size
+				tries = 0
+				const ms = Date.now() - t
+				size = ms > 8000 ? Math.max(1, Math.floor(size / 2)) : ms < 3000 ? Math.min(12, size * 2) : size
+			} catch (e) {
+				// Zeitgrenze des Servers: kurz warten und mit weniger Wochen noch einmal
+				if (![408, 500, 502, 503, 504, 524].includes(e.status) || ++tries > 3) {
+					if (i) refresh(true)
+					throw new Error(i ? `Nur ${i} von ${weeks.length} Wochen berechnet (${e.message}). Bitte „Vorschlag erstellen“ noch einmal.` : e.message)
+				}
+				size = Math.max(1, Math.floor(size / 2))
+				await wait(2000 * tries)
+			}
+		}
+		if (total.unpublished) await api('POST', '/plan/finish').catch(() => {}) // sonst holt es der regelmäßige Kalenderabgleich nach
+		return total
 	}
 
 	async function refresh(quiet) {
@@ -483,7 +516,7 @@
 			busyTimer = setTimeout(() => busyEl && busyEl.classList.add('is-shown'), 350)
 		} else {
 			if (app) app.classList.remove('is-busy')
-			if (busyEl) busyEl.classList.remove('is-shown')
+			if (busyEl) { busyEl.classList.remove('is-shown'); busyEl.textContent = 'Bitte warten …' }
 		}
 	}
 	async function act(fn, ok) {
@@ -2144,6 +2177,8 @@
 					// Entwürfe, schon Freigegebenes (künftig) und von Hand gesetzte Plätze zählen → passend fragen
 					let manualDraft = 0, manualAll = 0, pub = 0, drafts = 0
 					try {
+						// Termine jenseits der nächsten 6 Monate entstehen erst hier – sonst stimmt die Anzahl in der Frage nicht
+						await api('POST', '/plan/prepare', { from: from.value, to: to.value, services: s })
 						const { events } = await api('GET', `/events?from=${from.value}&to=${to.value}`)
 						const now = Date.now() / 1000
 						for (const e of events) for (const p of e.parts || []) {
@@ -2168,7 +2203,7 @@
 						if (!c) return
 						keepManual = c === 'keep'
 					}
-					const r = await act(() => api('POST', '/plan/propose', { from: from.value, to: to.value, services: s, keepManual, includePublished }))
+					const r = await act(() => proposeSteps(from.value, to.value, s, keepManual, includePublished))
 					if (r && r.unpublished) toast(`${r.unpublished} Termin-Teil(e) neu eingeteilt – bitte prüfen und freigeben`)
 					if (r) planOverview(from.value, to.value, s, r)
 				}),
@@ -2408,7 +2443,7 @@
 							busy(true)
 							try {
 								await api('POST', '/series', { id: 0, title: sv.name, kind: 'week', weekday: 1, start: '00:00', end: '00:00', interval: 1, nth: 0, from: mondayOf(from), until: null, services: [+id] })
-								const r = await api('POST', '/plan/propose', { from, to, services: sids, keepManual: true })
+								const r = await proposeSteps(from, to, sids, true, false)
 								toast('Wochen-Einträge angelegt und eingeteilt')
 								busy(false); planOverview(from, to, sids, r); refresh(true); return
 							} catch (e) { toast(e.message, true) } finally { busy(false) }
@@ -2671,7 +2706,7 @@
 			(s.teams || []).length ? h('ul', { class: 'dp-list' }, ...s.teams.map((t) => {
 				const gone = t.uids.filter((u) => !exp[u] || !exp[u].active)
 				const cap = t.position ? (ks.find((k) => k.slots.includes(t.position)) || { slots: [] }).slots.length : s.positions.length
-				const warn = t.uids.length > cap ? `Zu wenige Plätze (${cap}) für diese Gruppe – sie wird so nicht eingeteilt.`
+				const warn = t.uids.length > cap ? `Zu wenige Plätze (${cap}) für diese Gruppe – die Personen werden deshalb einzeln eingeteilt.`
 					: gone.length ? `Nicht aktiv: ${gone.map(nameOf).join(', ')}` : s.newbieRule && !t.uids.some((u) => exp[u] && exp[u].experienced) ? 'Nur Neulinge – die Gruppe braucht eine erfahrene Person auf einem weiteren Platz.' : null
 				return h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, t.uids.map(nameOf).join(', ')),
 					t.name || label(t) ? h('div', { class: 'dp-hint' }, [t.name, label(t)].filter(Boolean).join(' · ')) : null, warn ? h('div', { class: 'dp-warn-text' }, warn) : null),
@@ -2838,6 +2873,7 @@
 			h('div', { class: 'dp-sub' }, 'Regeln'),
 			h('div', { class: 'dp-form' }, field('Einteilung', period, 'is-wide')),
 			h('label', { class: 'dp-switch' }, newbie, h('span', {}, 'Neuling nie allein (immer mit einer erfahrenen Person)')),
+			h('p', { class: 'dp-hint dp-switch-hint' }, 'Bei nur einer Person je Termin werden dann ausschließlich Erfahrene eingeteilt.'),
 			h('label', { class: 'dp-switch' }, fixedPos, h('span', {}, 'Plätze fest – nicht untereinander tauschen')),
 			h('p', { class: 'dp-hint dp-switch-hint' }, 'Kein „Plätze tauschen“ bei einem Termin; wer seinen Dienst tauscht, bekommt nur Dienste auf demselben Platz angeboten. Einteilen von Hand bleibt möglich. Nur bei mehreren Plätzen wirksam.'),
 			h('div', { class: 'dp-form' }, field('Mindestabstand zwischen zwei Diensten (Tage, zählt über alle Dienste)', gap, 'is-wide')),

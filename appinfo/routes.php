@@ -63,6 +63,8 @@ return [
         ['name' => 'api#deleteAbsence', 'url' => '/api/absences/{id}', 'verb' => 'DELETE'],
 
         ['name' => 'api#propose', 'url' => '/api/plan/propose', 'verb' => 'POST'],
+        ['name' => 'api#preparePlan', 'url' => '/api/plan/prepare', 'verb' => 'POST'],
+        ['name' => 'api#finishPlan', 'url' => '/api/plan/finish', 'verb' => 'POST'],
         ['name' => 'api#publish', 'url' => '/api/plan/publish', 'verb' => 'POST'],
         ['name' => 'api#myCalendar', 'url' => '/api/mycalendar', 'verb' => 'GET'],
         ['name' => 'api#saveMyCalendar', 'url' => '/api/mycalendar', 'verb' => 'POST'],

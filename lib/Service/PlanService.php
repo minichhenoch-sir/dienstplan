@@ -53,6 +53,10 @@ class PlanService {
 
     /** Termine der regelmäßigen Termine im Zeitraum anlegen (fehlende ergänzen). */
     public function generateSeries(string $fromDate, string $toDate): int {
+        return $this->store->atomic(fn () => $this->addSeriesEvents($fromDate, $toDate));
+    }
+
+    private function addSeriesEvents(string $fromDate, string $toDate): int {
         $tz = $this->settings->timezone();
         $created = 0;
         $valid = array_keys($this->teams->services());
@@ -338,6 +342,25 @@ class PlanService {
     }
 
     /**
+     * Berechnung in Schritten vorbereiten: fehlende Termine anlegen und die betroffenen Termine wochenweise auflisten.
+     * Ganze Wochen, weil Wochendienste eine Besetzung für alle Termine der Woche haben.
+     * @param int[] $serviceIds @return int[][]
+     */
+    public function weeksToPlan(string $fromDate, string $toDate, array $serviceIds): array {
+        $this->generateSeries($fromDate, $toDate);
+        $tz = $this->settings->timezone();
+        $from = (new \DateTimeImmutable($fromDate, $tz))->getTimestamp();
+        $to = (new \DateTimeImmutable($toDate, $tz))->modify('+1 day')->getTimestamp();
+        $weeks = [];
+        foreach ($this->store->eventsOverlapping($from, $to) as $ev) {
+            if (!$ev['cancelled'] && array_intersect(array_keys($ev['svc']), $serviceIds)) {
+                $weeks[$this->weekKey($ev['start'])][] = $ev['id'];
+            }
+        }
+        return array_values($weeks);
+    }
+
+    /**
      * Vorschlag für den Zeitraum und die gewählten Dienste: fehlende Serientermine anlegen,
      * alle noch nicht freigegebenen Teile dieser Dienste neu einteilen. Freigegebenes bleibt.
      * @param int[] $serviceIds
@@ -345,7 +368,11 @@ class PlanService {
     /** @param bool $keepManual von Hand gesetzte Plätze in Entwürfen behalten und drumherum planen */
     /** @param bool $includePublished auch schon freigegebene (künftige) Termine neu einteilen – sie werden wieder Entwurf */
     /** @param int[]|null $onlyEvents nur diese Termine neu einteilen (andere Entwürfe bleiben, wie sie sind) */
-    public function propose(string $fromDate, string $toDate, array $serviceIds, bool $keepManual = false, bool $includePublished = false, ?array $onlyEvents = null): array {
+    /** @param int[] $later Berechnung in Schritten: diese Termine kommen erst noch dran – ihre alten Entwürfe zählen nicht mehr */
+    /** Geschrieben wird erst am Ende und auf einmal: Bricht die Berechnung ab, bleibt der bisherige Plan stehen. */
+    public function propose(string $fromDate, string $toDate, array $serviceIds, bool $keepManual = false, bool $includePublished = false, ?array $onlyEvents = null, array $later = []): array {
+        $later = array_flip(array_map('intval', $later));
+        $writes = [];
         $only = $onlyEvents === null ? null : array_flip(array_map('intval', $onlyEvents));
         $tz = $this->settings->timezone();
         $this->generateSeries($fromDate, $toDate);
@@ -376,6 +403,11 @@ class PlanService {
             $mine = $only === null || isset($only[$ev['id']]);
             foreach ($ev['svc'] as $sid => $published) {
                 $a = $assign[$ev['id']][$sid] ?? [];
+                if (!$mine && isset($later[$ev['id']]) && isset($planSet[$sid]) && (!$published || ($includePublished && $ev['start'] > $now))) {
+                    // kommt in einem späteren Schritt dran: nur von Hand Gesetztes, das bleiben soll, belegt schon die Zeit
+                    $ctx->addBusy($ev['start'], $ev['end'], array_values(array_intersect_key($a, $manual[$ev['id']][$sid] ?? [])), $ev['allweek']);
+                    continue;
+                }
                 if (!$mine) {
                     // nicht gewählter Termin: bleibt wie er ist (belegt und zählt)
                     foreach ($a as $pos => $u) {
@@ -386,18 +418,22 @@ class PlanService {
                     continue;
                 }
                 if (isset($planSet[$sid]) && $published && $includePublished && $ev['start'] > $now) {
-                    $this->store->setPublished($ev['id'], $sid, false);
-                    $this->store->voidSwaps($ev['id'], '', $sid); // Plätze werden neu vergeben: „Ersatz gesucht“ und Tauschanfragen sind hinfällig
+                    $writes[] = function () use ($ev, $sid): void {
+                        $this->store->setPublished($ev['id'], $sid, false);
+                        $this->store->voidSwaps($ev['id'], '', $sid); // Plätze werden neu vergeben: „Ersatz gesucht“ und Tauschanfragen sind hinfällig
+                    };
                     $published = false;
                     $unpublished++;
                 }
                 if (isset($planSet[$sid]) && !$published) {
                     $fixed = array_intersect_key($a, $manual[$ev['id']][$sid] ?? []);
-                    $this->store->clearAssignments($ev['id'], $sid);
-                    foreach ($fixed as $pos => $u) {
-                        $this->store->setAssignment($ev['id'], $sid, $pos, $u, true);
-                        $keptManual++;
-                    }
+                    $writes[] = function () use ($ev, $sid, $fixed): void {
+                        $this->store->clearAssignments($ev['id'], $sid);
+                        foreach ($fixed as $pos => $u) {
+                            $this->store->setAssignment($ev['id'], $sid, $pos, $u, true);
+                        }
+                    };
+                    $keptManual += count($fixed);
                     if ($fixed) {
                         $ctx->addBusy($ev['start'], $ev['end'], array_values($fixed), $ev['allweek']);
                     }
@@ -419,7 +455,9 @@ class PlanService {
         $prioOf = fn (int $sid): int => (int)($this->teams->service($sid)['priority'] ?? 2);
         usort($open, fn ($x, $y) => $prioOf($x[1]) <=> $prioOf($y[1]));
         $planners = [];
-        $avail = $this->availability(array_keys($this->teams->everyone()), $from, $to);
+        // Kalender nur für die Zeit lesen, die jetzt eingeteilt wird
+        $avail = $this->availability($open ? array_keys($this->teams->everyone()) : [],
+            min([$to, ...array_map(fn ($o) => $o[0]['start'], $open)]), max([$from, ...array_map(fn ($o) => $o[0]['end'], $open)]));
         $planned = 0;
         $incomplete = 0;
         // Wochendienste: alle offenen Termine eines Dienstes in derselben Woche zusammen einteilen
@@ -492,11 +530,13 @@ class PlanService {
                 }
             }
             $r = $planners[$sid]->planEvent($ev, $group, $fixed + $inherit);
-            foreach ($group as $g) {
-                foreach ($r['assign'] as $pos => $uid) {
-                    $this->store->setAssignment($g['id'], $sid, $pos, $uid, isset($fixed[$pos]) && $fixed[$pos] === $uid);
+            $writes[] = function () use ($group, $sid, $r, $fixed): void {
+                foreach ($group as $g) {
+                    foreach ($r['assign'] as $pos => $uid) {
+                        $this->store->setAssignment($g['id'], $sid, $pos, $uid, isset($fixed[$pos]) && $fixed[$pos] === $uid);
+                    }
                 }
-            }
+            };
             if ($svc['period'] !== 'week' && $ev['allweek'] && $r['assign']) {
                 // Dienst je Termin: neu eingeteilter Wochen-Eintrag gilt für die übrigen Termine dieser Woche
                 $weekSlots[$sid . '|' . $this->weekKey($ev['start'])] = $r['assign'];
@@ -506,6 +546,11 @@ class PlanService {
                 $incomplete++;
             }
         }
+        $this->store->atomic(function () use ($writes): void {
+            foreach ($writes as $w) {
+                $w();
+            }
+        });
         return ['planned' => $planned, 'kept' => $kept, 'incomplete' => $incomplete, 'manualKept' => $keptManual, 'unpublished' => $unpublished];
     }
 
@@ -518,17 +563,20 @@ class PlanService {
         $from = (new \DateTimeImmutable($fromDate, $tz))->getTimestamp();
         $to = (new \DateTimeImmutable($toDate, $tz))->modify('+1 day')->getTimestamp();
         $out = [];
-        foreach ($this->store->eventsOverlapping($from, $to) as $ev) {
-            if ($onlyEvents !== null && !in_array($ev['id'], array_map('intval', $onlyEvents), true)) {
-                continue;
-            }
-            foreach ($ev['svc'] as $sid => $published) {
-                if (!$published && in_array($sid, $serviceIds, true)) {
-                    $this->store->setPublished($ev['id'], $sid, true);
-                    $out[$ev['id']][] = $sid;
+        $events = $this->store->eventsOverlapping($from, $to);
+        $this->store->atomic(function () use ($events, $onlyEvents, $serviceIds, &$out): void {
+            foreach ($events as $ev) {
+                if ($onlyEvents !== null && !in_array($ev['id'], array_map('intval', $onlyEvents), true)) {
+                    continue;
+                }
+                foreach ($ev['svc'] as $sid => $published) {
+                    if (!$published && in_array($sid, $serviceIds, true)) {
+                        $this->store->setPublished($ev['id'], $sid, true);
+                        $out[$ev['id']][] = $sid;
+                    }
                 }
             }
-        }
+        });
         return $out;
     }
 

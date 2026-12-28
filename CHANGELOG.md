@@ -1,5 +1,13 @@
 # Änderungen
 
+## 1.8.1 – 2026-12-28
+- **Behoben: Der Vorschlag für lange Zeiträume wurde nicht fertig.** Die App rechnete alles in einem Durchgang; auf langsameren Servern brach das ab, und der Plan blieb halb leer. Jetzt rechnet sie in Schritten von einigen Wochen, zeigt den Fortschritt in Prozent und versucht es nach einer Zeitüberschreitung mit kleineren Schritten noch einmal. Bricht ein Schritt trotzdem ab, bleibt für diese Wochen der bisherige Plan stehen.
+- **Behoben: Platz für eine Person blieb leer.** Passte eine feste Gruppe nicht mehr auf ihren Platz (z. B. nachdem er von 2 auf 1 Person gestellt wurde), wurde niemand eingeteilt. Jetzt werden diese Personen einzeln eingeteilt. Findet sich für einen Platz sonst niemand, kommt auch jemand aus einer festen Gruppe allein dran.
+- **Behoben:** Bei vielen Personen je Termin blieb selten ein Platz offen, obwohl alle hätten besetzt werden können.
+- **Behoben:** Die Anzahl in der Frage „Neu einteilen“ zählte Termine nach den nächsten 6 Monaten nicht mit.
+- **Behoben:** Wer sich als Verantwortlicher selbst für eine ganze Woche einteilte, bekam das für die übrigen Termine der Woche noch als offene Änderung angezeigt.
+- Freigeben und Anlegen vieler Termine geht schneller. Auf einmal lassen sich höchstens 2 Jahre planen.
+
 ## 1.8.0 – 2026-12-27
 - **Druckblatt „Wer dient?“ zweimal auf A4:** Mit „2× auf A4“ steht der Plan zweimal untereinander auf einem Blatt, zum Durchschneiden. Die Zeilen werden dafür bei Bedarf enger und die Schrift kleiner; ist er zu lang, sagt die App das und druckt ihn einmal.
 - **Nur eine Gruppe:** z. B. ein Blatt nur mit den Terminen des Chors, mit Hinweis, wer noch dient – zum Mitnehmen für alle ohne Nextcloud.

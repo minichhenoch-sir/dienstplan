@@ -59,6 +59,22 @@ class Store {
         $qb->executeStatement();
     }
 
+    /**
+     * Viele Schreibvorgänge zusammen ausführen: ganz oder gar nicht – und auf langsamen Festplatten um ein Vielfaches schneller.
+     * @template T @param callable():T $fn @return T
+     */
+    public function atomic(callable $fn) {
+        $this->db->beginTransaction();
+        try {
+            $r = $fn();
+            $this->db->commit();
+            return $r;
+        } catch (\Throwable $e) {
+            $this->db->rollBack();
+            throw $e;
+        }
+    }
+
     private function type($val): int {
         if ($val === null) {
             return IQueryBuilder::PARAM_NULL;

@@ -983,7 +983,7 @@ class ApiController extends Controller {
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $a, $this->uid);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $b, $this->uid);
         }
-        $this->changes->settle($this->uid, [$eventId]);
+        $this->changes->settle($this->uid, $week ? array_column($this->plan->weekGroup($ev, $serviceId), 'id') : [$eventId]);
         if (!empty($ev['svc'][$serviceId])) {
             $this->sync();
         }
@@ -1022,7 +1022,7 @@ class ApiController extends Controller {
             $this->store->setAssignment($g['id'], $serviceId, $position, $uid === '' ? null : $uid, true);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $position, $this->uid);
         }
-        $this->changes->settle($this->uid, [$eventId]);
+        $this->changes->settle($this->uid, $week ? array_column($this->plan->weekGroup($ev, $serviceId), 'id') : [$eventId]);
         if (!empty($ev['svc'][$serviceId])) {
             $this->sync();
         }
@@ -1332,8 +1332,35 @@ class ApiController extends Controller {
         return $want ? array_values(array_intersect($want, $managed)) : $managed;
     }
 
+    /** Vorschlag in Schritten: Termine anlegen und wochenweise auflisten (die Oberfläche ruft damit propose mehrmals auf). */
     #[NoAdminRequired]
-    public function propose(string $from, string $to, array $services = [], bool $keepManual = false, bool $includePublished = false, array $events = []): JSONResponse {
+    public function preparePlan(string $from, string $to, array $services = []): JSONResponse {
+        $sids = $this->planServices($services);
+        if (!$sids) {
+            return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
+        }
+        if (!($r = $this->range($from, $to))) {
+            return $this->bad('Bitte einen gültigen Zeitraum wählen.');
+        }
+        if ($r[1] > (new \DateTimeImmutable($r[0]))->modify('+2 years')->format('Y-m-d')) {
+            return $this->bad('Bitte höchstens 2 Jahre auf einmal planen.');
+        }
+        return new JSONResponse(['weeks' => $this->plan->weeksToPlan($r[0], $r[1], $sids)]);
+    }
+
+    /** Nach einem Vorschlag in Schritten: Kalender abgleichen (wieder zum Entwurf gewordene Dienste herausnehmen). */
+    #[NoAdminRequired]
+    public function finishPlan(): JSONResponse {
+        if (!$this->anyManager()) {
+            return $this->forbidden('Nur Verantwortliche.');
+        }
+        $this->sync();
+        return new JSONResponse(['ok' => true]);
+    }
+
+    /** @param int[]|null $later Schritt eines größeren Vorschlags: Termine, die noch folgen (leer = letzter Schritt) */
+    #[NoAdminRequired]
+    public function propose(string $from, string $to, array $services = [], bool $keepManual = false, bool $includePublished = false, array $events = [], ?array $later = null): JSONResponse {
         $sids = $this->planServices($services);
         if (!$sids) {
             return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
@@ -1345,8 +1372,8 @@ class ApiController extends Controller {
         if (count($empty) === count($sids)) {
             return $this->bad('Die gewählten Dienste haben noch keine aktiven Mitglieder.');
         }
-        $res = $this->plan->propose($r[0], $r[1], $sids, $keepManual, $includePublished, $events ? array_map('intval', $events) : null);
-        if (!empty($res['unpublished'])) {
+        $res = $this->plan->propose($r[0], $r[1], $sids, $keepManual, $includePublished, $events ? array_map('intval', $events) : null, $later ?? []);
+        if (!empty($res['unpublished']) && $later === null) {
             $this->sync(); // wieder Entwurf → aus den Kalendern nehmen, bis neu freigegeben wird
         }
         return new JSONResponse($res);

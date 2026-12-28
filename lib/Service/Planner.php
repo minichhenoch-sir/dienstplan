@@ -57,7 +57,11 @@ class Planner {
             if (count($uids) < 2) {
                 continue; // zu wenige aktive Mitglieder: die übrige Person wird normal eingeteilt
             }
-            $this->teams[$t['id']] = ['uids' => $uids, 'position' => isset($this->kind[$t['position']]) ? $this->kind[$t['position']] : 0, 'name' => $t['name'] ?? ''];
+            $at = isset($this->kind[$t['position']]) ? $this->kind[$t['position']] : 0;
+            if (!$this->teamFits($uids, $at)) {
+                continue; // passt nie zusammen hinein (z. B. Platz inzwischen nur für eine Person): einzeln einteilen, sonst bliebe der Platz immer leer
+            }
+            $this->teams[$t['id']] = ['uids' => $uids, 'position' => $at, 'name' => $t['name'] ?? ''];
             foreach ($uids as $u) {
                 $this->teamOf[$u] = $t['id'];
             }
@@ -87,6 +91,32 @@ class Planner {
             sort($keyed);
             $this->turnOrder = array_flip(array_column($keyed, 2));
         }
+    }
+
+    /** Haben alle Personen einer festen Gruppe gleichzeitig Platz (Anzahl und erlaubte Plätze)? */
+    private function teamFits(array $uids, int $kind): bool {
+        $slots = array_keys($kind ? array_filter($this->kind, fn ($k) => $k === $kind) : $this->kind);
+        $at = [];
+        $try = function (string $u, array &$seen) use (&$try, &$at, $slots): bool {
+            foreach ($slots as $p) {
+                if (isset($seen[$p]) || !$this->allowedAt($u, $p)) {
+                    continue;
+                }
+                $seen[$p] = true;
+                if (!isset($at[$p]) || $try($at[$p], $seen)) {
+                    $at[$p] = $u;
+                    return true;
+                }
+            }
+            return false;
+        };
+        foreach ($uids as $u) {
+            $seen = [];
+            if (!$try((string)$u, $seen)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @var array<int,int> Platz => erster Platz mit derselben Aufgabe (mehrere Personen auf einem Platz) */
@@ -450,10 +480,65 @@ class Planner {
             // Personen mit fester Paar-Regel können gute Teil-Besetzungen blockieren → auch ohne sie versuchen
             $alt = $this->beam(array_values(array_filter($avail, fn ($u) => empty($this->required[$u]))), $fixed, $start);
             if (count($alt) > count($best)) {
-                return $alt;
+                $best = $alt;
             }
         }
-        return $best;
+        return count($best) < $this->n ? $this->fillOpen($best ?: $fixed, $avail, $fixed, $start) : $best;
+    }
+
+    /**
+     * Offen gebliebene Plätze doch noch besetzen: Die Suche mit begrenzter Breite übersieht bei vielen Plätzen manchmal
+     * eine volle Besetzung. Dafür dürfen einzeln Eingeteilte den Platz wechseln. Zur Not kommt auch jemand aus einer
+     * festen Gruppe allein dran – besser als ein leerer Platz.
+     * @param array<int,string> $set @param string[] $avail @param array<int,string> $fixed @return array<int,string>
+     */
+    private function fillOpen(array $set, array $avail, array $fixed, int $start): array {
+        $try = function (array $cur, int $p, array &$seen) use (&$try, $avail, $fixed, $start): ?array {
+            $used = array_flip($cur);
+            $list = [];
+            foreach ($avail as $u) {
+                if (isset($seen[$u]) || !$this->allowedAt($u, $p)) {
+                    continue;
+                }
+                $team = isset($this->teamOf[$u]);
+                if (isset($used[$u]) && ($team || isset($fixed[$used[$u]]))) {
+                    continue; // eingeteilte Gruppen und fest gesetzte Personen bleiben, wo sie sind
+                }
+                // zuerst freie Einzelne, dann Einzelne, die den Platz wechseln, zuletzt Personen aus festen Gruppen
+                $list[] = [isset($used[$u]) ? 1 : ($team ? 2 : 0), $this->score($u, $this->kind[$p], $start), $u];
+            }
+            usort($list, fn ($a, $b) => $a <=> $b);
+            foreach ($list as [, , $u]) {
+                if (isset($seen[$u])) {
+                    continue;
+                }
+                $seen[$u] = true;
+                $next = $cur;
+                if (isset($used[$u])) {
+                    unset($next[$used[$u]]);
+                }
+                $next[$p] = $u;
+                if (isset($used[$u])) {
+                    $next = $try($next, $used[$u], $seen);
+                    if ($next !== null) {
+                        return $next;
+                    }
+                } elseif (!$this->ruleViolations($next)) {
+                    return $next;
+                }
+            }
+            return null;
+        };
+        do {
+            $before = count($set);
+            $open = array_values(array_filter(range(1, $this->n), fn ($p) => !isset($set[$p])));
+            usort($open, fn ($a, $b) => [-$this->posWeight[$a], $a] <=> [-$this->posWeight[$b], $b]);
+            foreach ($open as $p) {
+                $seen = [];
+                $set = $try($set, $p, $seen) ?? $set;
+            }
+        } while (count($set) > $before && count($set) < $this->n); // wer nur zusammen mit jemandem darf, passt vielleicht jetzt
+        return $this->ruleViolations($set) ? [] : $set;
     }
 
     private function beam(array $avail, array $fixed, int $start): array {
@@ -469,6 +554,13 @@ class Planner {
         $all = array_filter(array_merge(...array_map('array_values', array_values($sc)) ?: [[]]), fn ($x) => $x !== null);
         $avg = $all ? array_sum($all) / count($all) : 0.0;
         $single = array_values(array_filter($avail, fn ($u) => !isset($this->teamOf[$u])));
+        // am besten Passende nach vorn: Bei gleichen Plätzen zählt nur eine Reihenfolge – stünden sie hinten, bliebe für die übrigen Plätze niemand mehr
+        $mean = [];
+        foreach ($single as $u) {
+            $v = array_filter($sc[$u], fn ($x) => $x !== null);
+            $mean[$u] = $v ? array_sum($v) / count($v) : INF;
+        }
+        usort($single, fn ($a, $b) => $mean[$a] <=> $mean[$b]);
         // schwierige Plätze zuerst: hoher Vorrang, dann wenige passende Personen; gleiche Aufgaben bleiben beisammen
         $few = [];
         foreach ($this->kinds as $k) {
