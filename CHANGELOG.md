@@ -1,5 +1,8 @@
 # Änderungen
 
+## 1.10.1 – 2026-12-29
+- **Behoben: „Mehrere Dienste gleichzeitig“** bot auch Dienste an, die sich gar nicht kombinieren lassen (z. B. „Ordner“ mit „Ordner“). Zur Wahl stehen jetzt nur noch verschiedene, noch nicht erlaubte Dienste mit mindestens einer gemeinsamen Person; darunter steht, welche fehlen und warum.
+
 ## 1.10.0 – 2026-12-29
 - **Fortschritt beim „Vorschlag erstellen“:** Ein Fenster zeigt mit Balken und Prozent, welche Woche gerade berechnet wird und wie lange es noch etwa dauert. Mit „Stoppen“ lässt sich die Berechnung anhalten: Fertige Wochen bleiben, der Rest des Plans ist unverändert. Schließt man die Seite währenddessen, fragt der Browser nach.
 

@@ -2677,16 +2677,32 @@
 		const pairs = (S().combine || []).map((p) => p.slice())
 		const nm = (id) => (svcById(id) || {}).name || '?'
 		const save = (list) => act(() => api('POST', '/combine', { pairs: list }), 'Gespeichert')
-		const sel = (i) => { const el = h('select', {}, ...services().map((s) => h('option', { value: s.id }, s.name))); el.value = String(services()[i].id); return el }
-		const a = sel(0), b = sel(1)
+		// Zur Wahl steht nur, was etwas bewirkt: zwei verschiedene Dienste, noch nicht erlaubt, mindestens eine gemeinsame Person
+		const uids = (s) => new Set((s.members || []).filter((m) => m.active).map((m) => m.uid))
+		const common = (x, y) => { const u = uids(x); return [...uids(y)].some((v) => u.has(v)) }
+		const isPair = (x, y) => pairs.some((p) => p.includes(x.id) && p.includes(y.id))
+		const partners = (x) => services().filter((y) => y.id !== x.id && !isPair(x, y) && common(x, y))
+		const options = (list) => list.map((s) => h('option', { value: s.id }, s.name))
+		const first = services().filter((s) => partners(s).length)
+		const lonely = services().filter((s) => !services().some((y) => y.id !== s.id && common(s, y)))
+		const a = h('select', { onchange: () => fill() }, ...options(first)), b = h('select', {})
+		const why = h('p', { class: 'dp-hint' })
+		const names = (list) => list.map((s) => `„${s.name}“`).join(', ')
+		const fill = () => {
+			const x = svcById(+a.value)
+			b.dpFill(...options(partners(x)))
+			const none = services().filter((y) => y.id !== x.id && !common(x, y))
+			why.textContent = none.length ? `Nicht zur Wahl: ${names(none)} – dort ist niemand, der auch in „${x.name}“ ist.` : ''
+			why.hidden = !none.length
+		}
+		if (first.length) fill()
 		return h('section', { class: 'dp-card' }, h('h3', {}, 'Mehrere Dienste gleichzeitig'),
 			h('p', { class: 'dp-hint' }, 'Diese Dienste darf eine Person am selben Termin zusammen übernehmen, z. B. Technik und Schlüsseldienst. Die App fragt zuerst andere und teilt nur doppelt ein, wenn es sonst eng wird. Alles andere bleibt ausgeschlossen.'),
 			pairs.length ? h('ul', { class: 'dp-list' }, ...pairs.map((p, i) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, nm(p[0])), ' + ', h('strong', {}, nm(p[1]))),
 				btn('Löschen', () => save(pairs.filter((_, j) => j !== i)), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Noch nichts erlaubt: Jede Person hat je Termin höchstens einen Dienst.'),
-			h('div', { class: 'dp-form' }, field('Dienst', a), field('zusammen mit', b), h('div', { class: 'dp-field' }, h('span', {}, ' '), btn('Erlauben', () => {
-				if (a.value === b.value) { toast('Bitte zwei verschiedene Dienste wählen.', true); return }
-				save([...pairs, [+a.value, +b.value]])
-			}, 'is-primary'))))
+			first.length ? [h('div', { class: 'dp-form' }, field('Dienst', a), field('zusammen mit', b), h('div', { class: 'dp-field' }, h('span', {}, ' '),
+				btn('Erlauben', () => save([...pairs, [+a.value, +b.value]]), 'is-primary'))), why]
+				: h('p', { class: 'dp-hint' }, lonely.length === services().length ? 'Zurzeit ist niemand in mehreren Diensten – es gibt nichts zu kombinieren.' : 'Alle Dienste mit gemeinsamen Personen sind schon erlaubt.'))
 	}
 
 	/** Dabei ab / bis – danach den schon verteilten Plan sparsam anpassen (erst als Vorschlag) */
