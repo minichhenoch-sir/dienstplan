@@ -2451,6 +2451,46 @@
 					...kindsOf(sv).map((k) => h('button', { class: 'dp-chipbtn' + (any && posSel.has(sv.id + ':' + k.slots[0]) ? ' is-on' : ''), title: `nur ${k.name}`, onclick: () => toggle(sv.id, k.slots) }, h('i', { class: 'dp-dot', style: { background: slotColor(sv.id, k.slots[0]) } }), k.name)))
 			}))
 		}
+		// Dienst ohne Termine: in vorhandene Termine aufnehmen (regelmäßige und einzelne) oder eigene Wochen-Einträge anlegen
+		const attachable = (sid) => {
+			const free = events.filter((e) => !e.cancelled && !e.allweek && !e.line && !e.castOnly && (e.parts || []).length && e.start * 1000 > Date.now() && !e.parts.some((p) => p.service === sid))
+			const series = (B.series || []).filter((x) => x.kind !== 'week').map((x) => ({ s: x, n: free.filter((e) => e.series === x.id).length })).filter((x) => x.n)
+			return { series, single: free.filter((e) => !series.some((x) => x.s.id === e.series)) }
+		}
+		const canAttach = (sid) => { const a = attachable(sid); return a.series.length + a.single.length > 0 }
+		const planNew = async (sid, save, okText) => {
+			busy(true)
+			try {
+				const x = await save()
+				const r = await proposeSteps(from, to, [sid], true, false)
+				toast(okText(x))
+				await refresh(true)
+				planOverview(from, to, sids, r)
+			} catch (e) { toast(e.message, true); await refresh(true); planOverview(from, to, sids, null) } finally { busy(false) }
+		}
+		const addWeeks = (sid) => planNew(sid, () => api('POST', '/series', { id: 0, title: svcById(sid).name, kind: 'week', weekday: 1, start: '00:00', end: '00:00', interval: 1, nth: 0, from: mondayOf(from), until: null, services: [sid] }), () => 'Wochen-Einträge angelegt und eingeteilt')
+		const attachSheet = (sid) => {
+			const sv = svcById(sid), { series, single } = attachable(sid)
+			const box = (on = true) => h('input', { type: 'checkbox', checked: on })
+			const row = (el, name, sub) => h('li', {}, h('label', { class: 'dp-attach' }, el, h('span', { class: 'dp-grow' }, h('strong', {}, name), h('div', { class: 'dp-hint' }, sub))))
+			const sBox = series.map((x) => ({ ...x, el: box() })), eBox = single.map((e) => ({ e, el: box() }))
+			const own = (B.series || []).some((x) => x.kind === 'week' && x.services.length === 1 && x.services[0] === sid)
+			const drop = own ? box() : null
+			openSheet(`„${sv.name}“ in vorhandene Termine einteilen`,
+				h('p', { class: 'dp-text' }, `Bei welchen Terminen wird „${sv.name}“ gebraucht?` + (sv.period === 'week' ? ' Es ist ein Wochendienst: Für alle gewählten Termine einer Woche gilt dieselbe Besetzung.' : '')),
+				h('ul', { class: 'dp-list' }, ...sBox.map((x) => row(x.el, x.s.title, `${describeSeries(x.s)} · ${x.n} Termin${x.n === 1 ? '' : 'e'} im Zeitraum`))),
+				eBox.length ? h('details', { class: 'dp-ov-warns', open: eBox.length <= 6 || !sBox.length }, h('summary', {}, `Einzelne Termine (${eBox.length})`),
+					h('ul', { class: 'dp-list' }, ...eBox.map((x) => row(x.el, x.e.title, fmtWhen(x.e))))) : null,
+				drop ? h('label', { class: 'dp-attach' }, drop, h('span', {}, 'Eigene Wochen-Einträge (Mo–So) dieses Dienstes entfernen')) : null,
+				h('p', { class: 'dp-hint' }, `Gilt ab ${fmtIso(from)}, bei regelmäßigen Terminen auch für alle späteren. Die anderen Dienste dieser Termine bleiben unverändert.`),
+				h('div', { class: 'dp-row-end' }, btn('Abbrechen', back), btn('Aufnehmen und einteilen', () => {
+					const ser = sBox.filter((x) => x.el.checked).map((x) => x.s.id), evs = eBox.filter((x) => x.el.checked).map((x) => x.e.id)
+					if (!ser.length && !evs.length) { toast('Bitte mindestens einen Termin wählen.', true); return }
+					planNew(sid, () => api('POST', '/events/attach', { service: sid, from, series: ser, events: evs, dropWeeks: !!(drop && drop.checked) }),
+						(x) => `In ${x.events} Termine aufgenommen und eingeteilt` + (x.weeksLeft ? ` – ${x.weeksLeft} freigegebene Wochen-Einträge bleiben stehen` : ''))
+				}, 'is-primary')))
+			sheetBack(back)
+		}
 		const draw = () => {
 			const scroll = bodyEl.scrollTop
 			const rows = events.filter((e) => !e.cancelled && partsSel(e).length)
@@ -2542,20 +2582,16 @@
 			const unusedEl = unused.length ? h('div', { class: 'dp-ov-unused' }, ...unused.map((id) => {
 				const sv = svcById(id) || {}
 				return h('div', {}, h('b', {}, `„${sv.name}“ wird in diesem Zeitraum bei keinem Termin gebraucht – deshalb wurde niemand eingeteilt. `),
-					sv.period === 'week'
-						? [h('span', {}, 'Für einen Wochendienst braucht es Wochen-Einträge (Mo–So). '), isLead() ? btn('Wochen-Einträge anlegen und einteilen', async () => {
-							busy(true)
-							try {
-								await api('POST', '/series', { id: 0, title: sv.name, kind: 'week', weekday: 1, start: '00:00', end: '00:00', interval: 1, nth: 0, from: mondayOf(from), until: null, services: [+id] })
-								const r = await proposeSteps(from, to, sids, true, false)
-								toast('Wochen-Einträge angelegt und eingeteilt')
-								busy(false); planOverview(from, to, sids, r); refresh(true); return
-							} catch (e) { toast(e.message, true) } finally { busy(false) }
-						}, 'is-small is-primary') : null]
-						: h('span', {}, 'Füge den Dienst unter „Mehr → Termine“ einem regelmäßigen Termin hinzu (oder beim einzelnen Termin), dann „Vorschlag erstellen“.'))
+					isLead() ? null : h('span', {}, 'Eine gesamtverantwortliche Person kann den Dienst in die Termine aufnehmen.'),
+					isLead() && canAttach(+id) ? btn('In vorhandene Termine einteilen …', () => attachSheet(+id), 'is-small is-primary') : null,
+					isLead() && !canAttach(+id) && sv.period !== 'week' ? h('span', {}, 'Lege unter „Mehr → Termine“ einen Termin mit diesem Dienst an, dann „Vorschlag erstellen“.') : null,
+					isLead() && sv.period === 'week' ? btn('Eigene Wochen-Einträge (Mo–So) anlegen', () => addWeeks(+id), 'is-small' + (canAttach(+id) ? ' is-ghost' : ' is-primary')) : null)
 			})) : null
+			// Dienst steht nur in eigenen Wochen-Einträgen, obwohl es Termine gibt: Umzug anbieten
+			const weekOnly = isLead() ? sids.map(Number).filter((id) => { const r = rows.filter((ev) => partsSel(ev).some((p) => p.service === id)); return r.length && r.every((ev) => ev.allweek) && canAttach(id) }) : []
 			bodyEl.dpFill(
 				unusedEl,
+				...weekOnly.map((id) => h('p', { class: 'dp-hint' }, `„${(svcById(id) || {}).name}“ steht in eigenen Wochen-Einträgen (Mo–So), nicht in den Terminen. `, btn('In vorhandene Termine einteilen …', () => attachSheet(id), 'is-small'))),
 				result ? h('p', { class: 'dp-hint' }, `Vorschlag erstellt: ${result.planned} Einteilung(en)` + (result.unpublished ? `, ${result.unpublished} bisher freigegebene neu eingeteilt (jetzt Entwurf)` : '') + (result.manualKept ? `, ${result.manualKept} von Hand gesetzte behalten` : '') + (result.kept ? `, ${result.kept} freigegebene unverändert` : '') + '.') : null,
 				h('p', { class: 'dp-hint' }, `${fmtIso(from)} – ${fmtIso(to)} · ` + sids.map((id) => (svcById(id) || {}).name).join(', ')),
 				h('div', { class: 'dp-ov-sum' },

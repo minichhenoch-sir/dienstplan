@@ -161,6 +161,55 @@ class PlanService {
         return $outside;
     }
 
+    /**
+     * Dienst in vorhandene Termine aufnehmen. Andere Dienste, Einteilungen und Freigaben der Termine bleiben unberührt.
+     * @param int[] $seriesIds @param int[] $eventIds
+     * @param bool $dropWeeks eigene Wochen-Einträge (Mo–So), die nur für diesen Dienst da sind, entfernen (Freigegebenes bleibt)
+     * @return array{events:int,weeksLeft:int} ergänzte Termine, stehen gebliebene freigegebene Wochen-Einträge
+     */
+    public function attachService(int $sid, string $fromDate, array $seriesIds, array $eventIds, bool $dropWeeks): array {
+        return $this->store->atomic(function () use ($sid, $fromDate, $seriesIds, $eventIds, $dropWeeks): array {
+            $this->store->lockSeries();
+            $tz = $this->settings->timezone();
+            // Vergangenes bleibt, wie es war
+            $from = max(time(), (new \DateTimeImmutable($fromDate, $tz))->getTimestamp());
+            $events = [];
+            $weeksLeft = 0;
+            foreach ($this->store->series() as $s) {
+                if ($s['kind'] === 'week') {
+                    if ($dropWeeks && $s['services'] === [$sid]) {
+                        $mon = (new \DateTimeImmutable('today', $tz))->modify('monday this week')->getTimestamp();
+                        $this->store->deleteOpenSeriesEvents($s['id'], $mon, true);
+                        $weeksLeft += count($this->store->seriesEvents($s['id'], $mon));
+                        $this->store->deleteSeries($s['id']);
+                    }
+                    continue;
+                }
+                if (!in_array($s['id'], $seriesIds, true)) {
+                    continue;
+                }
+                if (!in_array($sid, $s['services'], true)) {
+                    $this->store->saveSeries($s['id'], ['services' => array_merge($s['services'], [$sid])] + $s);
+                }
+                $events = array_merge($events, $this->store->seriesEvents($s['id'], $from));
+            }
+            foreach ($eventIds as $id) {
+                $e = $this->store->event($id);
+                if ($e && $e['start'] >= $from && !$e['allweek']) {
+                    $events[] = $e;
+                }
+            }
+            $n = 0;
+            foreach ($events as $e) {
+                if (!$e['cancelled'] && !array_key_exists($sid, $e['svc'])) {
+                    $this->store->setEventServices($e['id'], array_merge(array_keys($e['svc']), [$sid]));
+                    $n++;
+                }
+            }
+            return ['events' => $n, 'weeksLeft' => $weeksLeft];
+        });
+    }
+
     /** Kalenderwoche (ISO) eines Zeitpunkts, z. B. „2026-46“. */
     public function weekKey(int $ts): string {
         return (new \DateTimeImmutable('@' . $ts))->setTimezone($this->settings->timezone())->format('o-W');

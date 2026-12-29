@@ -802,6 +802,28 @@ class ApiController extends Controller {
         return new JSONResponse(['series' => $this->store->series(), 'outside' => $outside]);
     }
 
+    /**
+     * Dienst in vorhandene Termine aufnehmen: regelmäßige (ab $from, auch künftige) und einzelne.
+     * @param int[] $series @param int[] $events
+     * @param bool $dropWeeks eigene Wochen-Einträge (Mo–So) nur dieses Dienstes entfernen
+     */
+    #[NoAdminRequired]
+    public function attachService(int $service = 0, string $from = '', array $series = [], array $events = [], bool $dropWeeks = false): JSONResponse {
+        if (!$this->lead()) {
+            return $this->forbidden('Termine ändern nur Gesamtverantwortliche.');
+        }
+        $f = self::date($from);
+        if (!$f || !$this->serviceIds([$service])) {
+            return $this->bad('Bitte Dienst und Zeitraum angeben.');
+        }
+        if (!$series && !$events) {
+            return $this->bad('Bitte mindestens einen Termin wählen.');
+        }
+        $res = $this->plan->attachService($service, $f, array_map('intval', $series), array_map('intval', $events), $dropWeeks);
+        $this->sync();
+        return new JSONResponse($res);
+    }
+
     /** Reihe löschen; $all: auch schon freigegebene künftige Termine */
     #[NoAdminRequired]
     public function deleteSeries(int $id, bool $all = false): JSONResponse {

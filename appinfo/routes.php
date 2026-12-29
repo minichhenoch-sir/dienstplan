@@ -49,6 +49,7 @@ return [
         ['name' => 'api#saveSeries', 'url' => '/api/series', 'verb' => 'POST'],
         ['name' => 'api#deleteSeries', 'url' => '/api/series/{id}', 'verb' => 'DELETE'],
 
+        ['name' => 'api#attachService', 'url' => '/api/events/attach', 'verb' => 'POST'],
         ['name' => 'api#events', 'url' => '/api/events', 'verb' => 'GET'],
         ['name' => 'api#saveEvent', 'url' => '/api/events', 'verb' => 'POST'],
         ['name' => 'api#deleteEvent', 'url' => '/api/events/{id}', 'verb' => 'DELETE'],

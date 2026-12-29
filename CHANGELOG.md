@@ -1,5 +1,9 @@
 # Änderungen
 
+## 1.10.2 – 2026-12-29
+- **Behoben: Wochendienst landete nicht in den vorhandenen Terminen.** Wird ein Dienst im Zeitraum bei keinem Termin gebraucht, legte der Knopf in der Übersicht nur eigene Wochen-Einträge (Mo–So) an. Jetzt heißt er „In vorhandene Termine einteilen …“: Regelmäßige und einzelne Termine auswählen, der Dienst wird dort aufgenommen und gleich eingeteilt, bei Wochendiensten mit derselben Besetzung für die ganze Woche. Eigene Wochen-Einträge gibt es weiterhin über einen zweiten Knopf.
+- Steht ein Dienst schon in eigenen Wochen-Einträgen, bietet die Übersicht den Umzug in die vorhandenen Termine an und entfernt die Wochen-Einträge dabei auf Wunsch (freigegebene bleiben stehen).
+
 ## 1.10.1 – 2026-12-29
 - **Behoben: „Mehrere Dienste gleichzeitig“** bot auch Dienste an, die sich gar nicht kombinieren lassen (z. B. „Ordner“ mit „Ordner“). Zur Wahl stehen jetzt nur noch verschiedene, noch nicht erlaubte Dienste mit mindestens einer gemeinsamen Person; darunter steht, welche fehlen und warum.
 

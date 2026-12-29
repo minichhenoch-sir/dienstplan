@@ -725,7 +725,8 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 	.dp-btn.is-publish { background: #16a34a; color: #fff; border-color: transparent; margin-left: 18px; }
 	.dp-ov-unused { display: grid; gap: 6px; margin: 0 0 10px; }
 	.dp-ov-unused > div { padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, #f59e0b 14%, var(--dp-bg)); border-left: 3px solid #f59e0b; font-size: 13.5px; }
-	.dp-ov-unused .dp-btn { margin-top: 6px; }
+	.dp-ov-unused .dp-btn { margin: 6px 6px 0 0; }
+	.dp-attach { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; cursor: pointer; }
 	@media (max-width: 760px) {
 		.dp-ov-main { grid-template-columns: minmax(0, 1fr); }
 		.dp-ov-side { position: static; }
