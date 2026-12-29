@@ -1028,3 +1028,21 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 	#dienstplan .dp-sheet.is-full { width: 100%; }
 	#dienstplan .dp-ov-sum b { font-size: 18px; }
 }
+
+/* 1.10.0: Fortschritt beim Vorschlag */
+#dienstplan {
+	.dp-prog { position: fixed; inset: 0; z-index: 3500; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .45); }
+	.dp-prog[hidden] { display: none; }
+	.dp-prog:not([hidden]) ~ .dp-busy { display: none; }
+	.dp-prog-card { width: min(440px, 100%); padding: 18px 20px 16px; border-radius: 18px; background: var(--dp-bg); color: var(--dp-text); box-shadow: 0 24px 60px rgb(0 0 0 / .35); }
+	.dp-prog-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+	.dp-prog-head h3 { margin: 0; font-size: 17px; }
+	.dp-prog-head b { font-size: 20px; font-variant-numeric: tabular-nums; }
+	.dp-prog-bar { height: 12px; margin: 14px 0 10px; border-radius: 99px; background: var(--dp-surface-2); overflow: hidden; }
+	.dp-prog-bar i { display: block; width: 0; height: 100%; border-radius: 99px; background: var(--dp-accent); transition: width .5s linear; }
+	.dp-prog-bar.is-wait i { width: 35%; animation: dp-prog 1.3s ease-in-out infinite; }
+	.dp-prog-card p { margin: 0; }
+	.dp-prog-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-top: 6px; }
+}
+@keyframes dp-prog { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { #dienstplan .dp-prog-bar.is-wait i { animation: none; width: 100%; opacity: .4; } }

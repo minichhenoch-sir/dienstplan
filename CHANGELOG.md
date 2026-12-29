@@ -1,5 +1,8 @@
 # Änderungen
 
+## 1.10.0 – 2026-12-29
+- **Fortschritt beim „Vorschlag erstellen“:** Ein Fenster zeigt mit Balken und Prozent, welche Woche gerade berechnet wird und wie lange es noch etwa dauert. Mit „Stoppen“ lässt sich die Berechnung anhalten: Fertige Wochen bleiben, der Rest des Plans ist unverändert. Schließt man die Seite währenddessen, fragt der Browser nach.
+
 ## 1.9.1 – 2026-12-29
 - **Behoben: Vorschlag brach ab, wenn ein Benutzername nur aus Ziffern besteht** (z. B. Mitgliedsnummern). Auch Kalenderabgleich, Tauschanfragen und das Bearbeiten solcher Personen gingen dann nicht.
 - **Behoben: doppelte Termine.** Öffneten zwei Verantwortliche (oder zwei Geräte) den Plan gleichzeitig, konnten Termine einer Reihe zweimal entstehen. Schon vorhandene doppelte Termine bitte einmal löschen.

@@ -347,17 +347,73 @@
 		return data
 	}
 
+	/** „noch etwa 2 Minuten“ – grob gerundet, damit die Angabe nicht springt */
+	function restText(ms) {
+		const sec = ms / 1000
+		if (sec < 8) return 'gleich fertig'
+		if (sec < 50) return `noch etwa ${Math.ceil(sec / 10) * 10} Sekunden`
+		const min = Math.max(1, Math.round(sec / 60))
+		return `noch etwa ${min} ${min === 1 ? 'Minute' : 'Minuten'}`
+	}
+	/** Fortschritts-Fenster für den Vorschlag: Balken, Wochen, Restzeit und „Stoppen“ */
+	function progressCard() {
+		let done = 0, all = 0, stopped = false, t0 = 0, stepAt = 0, stepEnd = 0, shown = 0
+		const bar = h('i'), pct = h('b', {}, ''), line = h('p', {}, 'Termine werden vorbereitet …'), rest = h('p', { class: 'dp-hint' }, 'Bitte die Seite geöffnet lassen.')
+		const track = h('div', { class: 'dp-prog-bar is-wait', role: 'progressbar', 'aria-label': 'Vorschlag wird berechnet', 'aria-valuemin': '0', 'aria-valuemax': '100' }, bar)
+		const stop = h('button', { class: 'dp-btn is-small', onclick: () => { stopped = true; stop.disabled = true; stop.textContent = 'Wird gestoppt …' } }, 'Stoppen')
+		progEl.dpFill(h('div', { class: 'dp-prog-card' }, h('div', { class: 'dp-prog-head' }, h('h3', {}, 'Vorschlag wird berechnet'), pct), track, line, h('div', { class: 'dp-prog-foot' }, rest, stop)))
+		const show = setTimeout(() => { progEl.hidden = false }, 400) // kurze Pläne sind schneller fertig – dann nichts aufblitzen lassen
+		const leave = (e) => { e.preventDefault(); e.returnValue = '' } // Schließen der Seite würde die Berechnung abbrechen
+		window.addEventListener('beforeunload', leave)
+		const paint = () => {
+			if (!all) return
+			// innerhalb eines Schritts nach der bisherigen Geschwindigkeit weiterlaufen, aber nie über ihn hinaus und nie zurück
+			const now = Date.now(), perWeek = done ? (stepAt - t0) / done : 0
+			const inStep = perWeek ? Math.min((stepEnd - done) * 0.9, (now - stepAt) / perWeek) : 0
+			shown = Math.max(shown, (done + inStep) / all)
+			const p = Math.min(done >= all ? 100 : 99, Math.floor(shown * 100))
+			bar.style.width = shown * 100 + '%'
+			pct.textContent = p + ' %'
+			track.setAttribute('aria-valuenow', p)
+			if (done && now - t0 > 3000) rest.textContent = restText(Math.max(0, perWeek * (all - done) - (now - stepAt)))
+		}
+		const timer = setInterval(paint, 500)
+		return {
+			start(n) { all = n; t0 = stepAt = Date.now(); track.classList.remove('is-wait') },
+			step(i, next) { done = i; stepAt = Date.now(); stepEnd = Math.min(all, next); line.textContent = `Woche ${Math.min(i + 1, all)} von ${all}`; paint() },
+			note(t) { line.textContent = t },
+			finish(t) { done = stepEnd = all; paint(); stop.hidden = true; line.textContent = t; rest.textContent = '' },
+			get stopped() { return stopped },
+			close() { clearTimeout(show); clearInterval(timer); window.removeEventListener('beforeunload', leave); progEl.hidden = true; progEl.dpFill() },
+		}
+	}
+
 	/**
 	 * Vorschlag in Schritten berechnen (je einige Wochen): So bricht auch ein ganzes Jahr nicht an der Zeitgrenze des Servers ab.
 	 * Jeder Schritt soll wenige Sekunden dauern – langsame Server bekommen kleinere Schritte.
 	 */
 	async function proposeSteps(from, to, services, keepManual, includePublished) {
+		const card = progressCard()
+		try {
+			return await runSteps(card, from, to, services, keepManual, includePublished)
+		} finally {
+			card.close()
+		}
+	}
+	async function runSteps(card, from, to, services, keepManual, includePublished) {
 		const total = { planned: 0, kept: 0, incomplete: 0, manualKept: 0, unpublished: 0 }
 		const { weeks } = await api('POST', '/plan/prepare', { from, to, services })
 		let size = 2, tries = 0, i = 0
 		const wait = (ms) => new Promise((ok) => setTimeout(ok, ms))
+		card.start(weeks.length)
 		while (i < weeks.length) {
-			if (busyEl) busyEl.textContent = `Vorschlag wird berechnet … ${Math.round(i / weeks.length * 100)} %`
+			if (card.stopped) {
+				// Fertige Wochen bleiben gespeichert, für die übrigen gilt weiter der bisherige Plan
+				if (total.unpublished) await api('POST', '/plan/finish').catch(() => {})
+				if (i) refresh(true)
+				throw new Error(i ? `Gestoppt: ${i} von ${weeks.length} Wochen sind neu eingeteilt, der Rest ist unverändert.` : 'Gestoppt – es wurde nichts geändert.')
+			}
+			card.step(i, i + size)
 			const t = Date.now()
 			try {
 				const r = await api('POST', '/plan/propose', { from, to, services, keepManual, includePublished, events: weeks.slice(i, i + size).flat(), later: weeks.slice(i + size).flat() })
@@ -373,9 +429,11 @@
 					throw new Error(i ? `Nur ${i} von ${weeks.length} Wochen berechnet (${e.message}). Bitte „Vorschlag erstellen“ noch einmal.` : e.message)
 				}
 				size = Math.max(1, Math.floor(size / 2))
+				card.note('Der Server braucht länger – neuer Versuch mit kleineren Schritten …')
 				await wait(2000 * tries)
 			}
 		}
+		card.finish(total.unpublished ? 'Kalender werden abgeglichen …' : 'Fertig')
 		if (total.unpublished) await api('POST', '/plan/finish').catch(() => {}) // sonst holt es der regelmäßige Kalenderabgleich nach
 		return total
 	}
@@ -418,7 +476,7 @@
 	window.addEventListener('offline', () => setOnline(false))
 
 	// ------------------------------------------------------------ Gerüst
-	let topEl, bannerEl, viewEl, draftEl, navEl, toastEl, sheetEl, busyEl
+	let topEl, bannerEl, viewEl, draftEl, navEl, toastEl, sheetEl, busyEl, progEl
 	function shell() {
 		topEl = h('header', { class: 'dp-top' })
 		bannerEl = h('div', { class: 'dp-banner-slot' })
@@ -427,8 +485,9 @@
 		navEl = h('nav', { class: 'dp-nav', 'aria-label': 'Bereiche' })
 		toastEl = h('div', { class: 'dp-toast', role: 'status', 'aria-live': 'polite' })
 		sheetEl = h('div', { class: 'dp-sheet-wrap', hidden: true })
+		progEl = h('div', { class: 'dp-prog', hidden: true })
 		busyEl = h('div', { class: 'dp-busy', role: 'status' }, 'Bitte warten …')
-		root.dpFill(h('div', { class: 'dp-app' }, topEl, bannerEl, viewEl, draftEl, navEl), sheetEl, toastEl, busyEl)
+		root.dpFill(h('div', { class: 'dp-app' }, topEl, bannerEl, viewEl, draftEl, navEl), sheetEl, toastEl, progEl, busyEl)
 		// Höhe der Kopfzeile merken – darunter bleiben Dienst-Auswahl und Kalenderkopf beim Scrollen stehen
 		const setTopH = () => root.style.setProperty('--dp-top-h', topEl.offsetHeight + 'px')
 		if (window.ResizeObserver) new ResizeObserver(setTopH).observe(topEl)
