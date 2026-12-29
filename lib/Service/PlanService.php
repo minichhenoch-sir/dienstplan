@@ -53,12 +53,24 @@ class PlanService {
 
     /** Termine der regelmäßigen Termine im Zeitraum anlegen (fehlende ergänzen). */
     public function generateSeries(string $fromDate, string $toDate): int {
-        return $this->store->atomic(fn () => $this->addSeriesEvents($fromDate, $toDate));
+        if (!$this->missingSeriesEvents($fromDate, $toDate)) {
+            return 0;
+        }
+        return $this->store->atomic(function () use ($fromDate, $toDate): int {
+            // Öffnen zwei Verantwortliche den Plan gleichzeitig, wartet der zweite hier und findet die Termine dann vor
+            $this->store->lockSeries();
+            $missing = $this->missingSeriesEvents($fromDate, $toDate);
+            foreach ($missing as [$event, $services]) {
+                $this->store->setEventServices($this->store->saveEvent(null, $event), $services);
+            }
+            return count($missing);
+        });
     }
 
-    private function addSeriesEvents(string $fromDate, string $toDate): int {
+    /** Termine der Reihen, die es im Zeitraum noch nicht gibt. @return array<int,array{0:array,1:int[]}> [Termin, Dienste] */
+    private function missingSeriesEvents(string $fromDate, string $toDate): array {
         $tz = $this->settings->timezone();
-        $created = 0;
+        $missing = [];
         $valid = array_keys($this->teams->services());
         foreach ($this->store->series() as $s) {
             $start = max($fromDate, $s['from']);
@@ -90,18 +102,16 @@ class PlanService {
                     }
                 }
                 if (!$this->store->eventExists($s['id'], $day->setTime(0, 0)->getTimestamp(), $day->setTime(0, 0)->modify('+1 day')->getTimestamp())) {
-                    $id = $this->store->saveEvent(null, [
+                    $missing[] = [[
                         'series_id' => $s['id'], 'title' => $s['title'],
                         'start_ts' => $st->getTimestamp(), 'end_ts' => $en->getTimestamp(),
                         'allweek' => $week ? 1 : 0,
                         'series_ts' => $st->getTimestamp(),
-                    ]);
-                    $this->store->setEventServices($id, array_values(array_intersect($s['services'], $valid)));
-                    $created++;
+                    ], array_values(array_intersect($s['services'], $valid))];
                 }
             }
         }
-        return $created;
+        return $missing;
     }
 
     /**
@@ -229,8 +239,22 @@ class PlanService {
         $lead = $this->settings->isLead($uid);
         $castEditor = $this->cast->editable($uid) !== [];
         $managed = array_flip($this->teams->managedServices($uid));
-        $everyone = array_keys($this->teams->everyone());
-        $avail = $managed ? $this->availability($everyone, $from, $to) : null;
+        $avail = null;
+        if ($managed) {
+            // Kalender nur von denen lesen, um die es in den Hinweisen geht: Eingeteilte und Mitglieder fester Gruppen
+            $who = [];
+            foreach ($assign as $bySvc) {
+                foreach ($bySvc as $a) {
+                    $who += array_flip($a);
+                }
+            }
+            foreach (array_keys($managed) as $sid) {
+                foreach ($this->store->teams($sid) as $t) {
+                    $who += array_flip($t['uids']);
+                }
+            }
+            $avail = $this->availability(TeamService::uids($who), $from, $to);
+        }
         $checkers = [];
         // wer hat zur selben Zeit einen anderen Dienst? (dann ist die feste Gruppe zu Recht getrennt)
         $elsewhere = function (array $ev, int $sid) use ($events, $assign): array {
@@ -458,7 +482,7 @@ class PlanService {
         usort($open, fn ($x, $y) => $prioOf($x[1]) <=> $prioOf($y[1]));
         $planners = [];
         // Kalender nur für die Zeit lesen, die jetzt eingeteilt wird
-        $avail = $this->availability($open ? array_keys($this->teams->everyone()) : [],
+        $avail = $this->availability($open ? TeamService::uids($this->teams->everyone()) : [],
             min([$to, ...array_map(fn ($o) => $o[0]['start'], $open)]), max([$from, ...array_map(fn ($o) => $o[0]['end'], $open)]));
         $planned = 0;
         $incomplete = 0;
@@ -614,7 +638,7 @@ class PlanService {
                 $ctx->record((string)$r['uid'], (int)$r['start_ts'], !empty($r['allweek']));
             }
         }
-        $avail = $this->availability(array_keys($this->teams->members($sid)), $gFrom, $gTo);
+        $avail = $this->availability(TeamService::uids($this->teams->members($sid)), $gFrom, $gTo);
         $planner = $this->planner($svc, $ev['start'], $avail, $ctx,
             array_values(array_filter($history, fn ($r) => !in_array((int)$r['event_id'], $gids, true) && (int)$r['start_ts'] < $ev['start'])));
         $members = $this->teams->members($sid);
@@ -638,7 +662,7 @@ class PlanService {
             }
             $list = [];
             foreach ($this->teams->members($sid) as $uid => $m) {
-                $list[$uid] = ['uid' => $uid, 'total' => 0, 'pos' => array_fill(1, count($svc['positions']), 0), 'last' => null, 'next' => null];
+                $list[$uid] = ['uid' => (string)$uid, 'total' => 0, 'pos' => array_fill(1, count($svc['positions']), 0), 'last' => null, 'next' => null];
             }
             foreach ($rows as $r) {
                 if ((int)$r['service_id'] !== $sid || !isset($list[$r['uid']])) {

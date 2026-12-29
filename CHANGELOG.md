@@ -1,5 +1,14 @@
 # Änderungen
 
+## 1.9.1 – 2026-12-29
+- **Behoben: Vorschlag brach ab, wenn ein Benutzername nur aus Ziffern besteht** (z. B. Mitgliedsnummern). Auch Kalenderabgleich, Tauschanfragen und das Bearbeiten solcher Personen gingen dann nicht.
+- **Behoben: doppelte Termine.** Öffneten zwei Verantwortliche (oder zwei Geräte) den Plan gleichzeitig, konnten Termine einer Reihe zweimal entstehen. Schon vorhandene doppelte Termine bitte einmal löschen.
+- **Behoben: Zwei Personen konnten denselben freien Dienst übernehmen,** wenn sie im selben Moment tippten – beide bekamen eine Zusage. Jetzt gilt der Schnellere, der andere bekommt einen Hinweis. Für vergangene Termine lassen sich Anfragen nicht mehr annehmen.
+- **Behoben: Druck „Je Person“** fasste zwei Personen mit gleichem Namen zusammen.
+- **Behoben:** Die Nextcloud-Suchleiste lag über großen Fenstern (z. B. „Übersicht“); am Handy blieb dort rechts ein Streifen frei. Ungültige Datumsangaben wie der 30. Februar werden abgelehnt.
+- **Schneller bei vielen Personen:** Der Vorschlag rechnet bei großen Diensten rund fünfmal so schnell, mit demselben Ergebnis. Geprüft mit 1650 Personen, 12 Diensten und 2 Jahren.
+- **Neue Bilder im App Store.** Sie werden jetzt mit jeder Version wirklich erneuert.
+
 ## 1.9.0 – 2026-12-28
 - **Jemand kommt dazu oder hört auf:** Bei jedem Mitglied gibt es „Ab / bis“ (dabei ab, dabei bis). Ist der Plan schon verteilt, schlägt die App vor, wer mit wem wechselt – nur so viele Personen wie nötig, die Termine bleiben. Gespeichert wird erst mit „Übernehmen“. Auch beim Ausschalten und Entfernen einer Person wählbar. Wer neu dabei ist, muss frühere Dienste der anderen nicht nachholen.
 - **Mehrere Dienste gleichzeitig** (Mehr → Dienste): Gesamtverantwortliche legen fest, welche Dienste eine Person am selben Termin zusammen übernehmen darf. Die App teilt zuerst andere ein.

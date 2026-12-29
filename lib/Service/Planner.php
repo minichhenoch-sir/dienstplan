@@ -25,6 +25,8 @@ class Planner {
     private array $starts = [];
     /** @var array<string,int> */
     private array $pairCount = [];
+    /** @var array<string,array<string,int>> dasselbe je Person nachschlagbar */
+    private array $pairs = [];
     /** @var array<string,string[]> A => erlaubte Partner */
     private array $required = [];
     private int $n;
@@ -85,7 +87,7 @@ class Planner {
         $this->rhythm = in_array($service['rhythm'] ?? '', ['target', 'strict', 'turnus'], true) ? $service['rhythm'] : '';
         if ($this->rhythm === 'turnus') {
             // Reihenfolge: festgelegte Stellen, danach die übrigen (Reihenfolge der Mitgliederliste)
-            $list = array_keys($people);
+            $list = array_map('strval', array_keys($people));
             $k = 0;
             $keyed = array_map(function ($u) use ($people, &$k) { return [$people[$u]['turnus'] ?? PHP_INT_MAX, $k++, $u]; }, $list);
             sort($keyed);
@@ -286,6 +288,7 @@ class Planner {
             for ($j = $i + 1; $j < count($uids); $j++) {
                 $k = $this->pairKey($uids[$i], $uids[$j]);
                 $this->pairCount[$k] = ($this->pairCount[$k] ?? 0) + 1;
+                $this->pairs[$uids[$i]][$uids[$j]] = $this->pairs[$uids[$j]][$uids[$i]] = $this->pairCount[$k];
             }
         }
     }
@@ -351,7 +354,7 @@ class Planner {
         }
         $fixed = $fixed + $forced;
         $mkAvail = function () use ($group, &$fixed): array {
-            return array_values(array_filter(array_keys($this->people), function ($u) use ($group, &$fixed) {
+            return array_values(array_filter(array_map('strval', array_keys($this->people)), function ($u) use ($group, &$fixed) {
             if (in_array($u, $fixed, true)) {
                 return false;
             }
@@ -592,12 +595,23 @@ class Planner {
             }
             return $st;
         };
+        $pairs = array_map(fn ($u) => $this->pairs[$u] ?? null, $single);
         foreach ($free as $i => $p) {
             $k = $this->kind[$p];
+            $gain = array_map(fn ($u) => ($sc[$u][$k] ?? 0.0) - $avg, $single);
+            $may = array_map(fn ($u) => $sc[$u][$k] !== null && $this->allowedAt($u, $p), $single);
             $next = [];
-            foreach ($states as $st) {
+            // einzelne Personen zuerst nur bewerten: [Stand, Person] – ausgebaut werden nur die besten (sonst bei vielen Personen sehr langsam)
+            $rank = ['e' => [], 'w' => [], 'k' => []];
+            $add = function (array $o) use (&$next, &$rank): void {
+                $next[] = $o;
+                $rank['e'][] = $o['e'];
+                $rank['w'][] = $o['w'];
+                $rank['k'][] = $o['k'];
+            };
+            foreach ($states as $si => $st) {
                 if (isset($st['set'][$p])) {
-                    $next[] = $st;
+                    $add($st);
                     continue;
                 }
                 $used = array_flip($st['set']);
@@ -605,16 +619,24 @@ class Planner {
                 $o = $st;
                 $o['e']++;
                 $o['w'] += $this->posWeight[$p];
-                $next[] = $o;
+                $add($o);
                 // einzelne Person (bei gleichen Plätzen nur in einer Reihenfolge – sonst käme jede Besetzung mehrfach vor)
                 foreach ($single as $j => $u) {
-                    if (isset($used[$u]) || $sc[$u][$k] === null || $j <= ($st['l'][$k] ?? -1) || !$this->allowedAt($u, $p)) {
+                    if ($j <= ($st['l'][$k] ?? -1) || isset($used[$u]) || !$may[$j]) {
                         continue;
                     }
-                    $o = $place($st, [$p => $u]);
-                    $o['l'][$k] = $j;
-                    $o['x'] = max(0, $o['x'] - 1);
-                    $next[] = $o;
+                    $v = $st['k'];
+                    if ($pu = $pairs[$j]) {
+                        foreach ($used as $o => $q) {
+                            if (isset($pu[$o])) {
+                                $v += 3 * $pu[$o];
+                            }
+                        }
+                    }
+                    $next[] = [$si, $j];
+                    $rank['e'][] = $st['e'];
+                    $rank['w'][] = $st['w'];
+                    $rank['k'][] = $v + $gain[$j];
                 }
                 // Ersatz für eine fehlende Person einer festen Gruppe: zur Not jemand aus einer anderen Gruppe
                 if ($st['x'] > 0) {
@@ -628,7 +650,7 @@ class Planner {
                         $o['k'] += 400;
                         $o['x']--;
                         $o['t'][$t] = true;
-                        $next[] = $o;
+                        $add($o);
                     }
                 }
                 // feste Gruppe
@@ -654,11 +676,22 @@ class Planner {
                             $o['s'] -= 300; // der Rest der Gruppe gehört dazu
                             $o['k'] -= 300;
                         }
-                        $next[] = $o;
+                        $add($o);
                     }
                 }
             }
-            $states = $this->prune($next);
+            $build = function (array $c) use ($states, $single, $place, $p, $k): array {
+                if (isset($c['set'])) {
+                    return $c;
+                }
+                $o = $place($states[$c[0]], [$p => $single[$c[1]]]);
+                $o['l'][$k] = $c[1];
+                $o['x'] = max(0, $o['x'] - 1);
+                return $o;
+            };
+            $skilled = fn (array $set): bool => (bool)array_filter($set, fn ($u) => $this->people[$u]['experienced'] ?? false);
+            $old = $this->service['newbieRule'] ? array_map(fn ($st) => $skilled($st['set']), $states) : [];
+            $states = $this->prune($next, $rank, $build, fn (array $c): bool => isset($c['set']) ? $skilled($c['set']) : $old[$c[0]] || $skilled([$single[$c[1]]]));
         }
         $best = null;
         foreach ($states as $st) {
@@ -717,23 +750,27 @@ class Planner {
         return $out;
     }
 
-    /** Aussichtsreichste Zwischenstände behalten – dazu welche mit erfahrener Person (sonst scheitern am Ende alle an „Neuling nie allein“) */
-    private function prune(array $states, int $keep = 160): array {
-        if (count($states) <= $keep) {
-            return $states;
+    /**
+     * Aussichtsreichste Zwischenstände behalten – dazu welche mit erfahrener Person (sonst scheitern am Ende alle an „Neuling nie allein“)
+     * @param array{e:int[],w:float[],k:float[]} $rank Bewertung je Eintrag (offene Plätze, deren Gewicht, Abweichung vom Durchschnitt)
+     */
+    private function prune(array $next, array $rank, callable $build, callable $skilled, int $keep = 160): array {
+        if (count($next) <= $keep) {
+            return array_map($build, $next);
         }
-        usort($states, fn ($a, $b) => [$a['e'], $a['w'], $a['k']] <=> [$b['e'], $b['w'], $b['k']]);
-        $out = array_slice($states, 0, $keep);
+        $order = array_keys($next);
+        array_multisort($rank['e'], SORT_NUMERIC, $rank['w'], SORT_NUMERIC, $rank['k'], SORT_NUMERIC, $order, SORT_NUMERIC);
+        $out = array_slice($order, 0, $keep);
         if ($this->service['newbieRule']) {
             $more = 0;
-            for ($i = $keep; $i < count($states) && $more < 40; $i++) {
-                if (array_filter($states[$i]['set'], fn ($u) => $this->people[$u]['experienced'] ?? false)) {
-                    $out[] = $states[$i];
+            for ($i = $keep; $i < count($order) && $more < 40; $i++) {
+                if ($skilled($next[$order[$i]])) {
+                    $out[] = $order[$i];
                     $more++;
                 }
             }
         }
-        return $out;
+        return array_map(fn ($i) => $build($next[$i]), $out);
     }
 
     /** Hinweise, wenn eine feste Gruppe getrennt eingeteilt ist, obwohl die fehlende Person könnte. @return string[] */
@@ -893,7 +930,7 @@ class Planner {
         $group = $group ?: [$ev];
         $gStart = min(array_column($group, 'start'));
         $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
-        foreach (array_keys($this->people) as $u) {
+        foreach (array_map('strval', array_keys($this->people)) as $u) {
             if (in_array($u, $current, true) && ($current[$pos] ?? null) !== $u) {
                 continue;
             }

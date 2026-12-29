@@ -194,9 +194,15 @@
 			}
 			const all = Object.entries(people).map(([u, n]) => ({ u, f: forms(n) }))
 			const map = {}
+			// wie oft kommt jede Kurzform je Stufe vor? (zählen statt jeden mit jedem vergleichen)
+			const seen = [0, 1, 2, 3].map((k) => {
+				const n = new Map()
+				all.forEach((y) => { const v = y.f[Math.min(k, y.f.length - 1)]; n.set(v, (n.get(v) || 0) + 1) })
+				return n
+			})
 			for (const x of all) {
 				let k = 0
-				while (k < x.f.length - 1 && all.some((y) => y.u !== x.u && y.f[Math.min(k, y.f.length - 1)] === x.f[k])) k++
+				while (k < x.f.length - 1 && seen[k].get(x.f[k]) > 1) k++
 				map[x.u] = x.f[k]
 			}
 			shortCache = { src: people, map }
@@ -2731,7 +2737,7 @@
 					: p.external ? h('span', { class: 'dp-hint' }, ' · ohne Konto' + (p.email ? ' · ' + p.email : ' · keine E-Mail') + (p.phone ? ' · SMS ' + p.phone : '')
 						+ (p.login ? (p.loginOff ? ' · Zugang gesperrt' : p.hasPassword ? ' · Dienstplan-Zugang' : ' · eingeladen') : '')) : h('span', { class: 'dp-hint' }, ' · direkt hinzugefügt'),
 					h('div', { class: 'dp-bar' }, ...x.pos.map((n, i) => h('span', { style: { width: (n / max * 100) + '%', background: slotColor(s.id, i + 1) } }))),
-					h('div', { class: 'dp-hint' }, `${x.total} Dienste` + (kindsOf(s).length > 1 ? ' · ' + kindsOf(s).map((k) => `${k.name} ${k.slots.reduce((n, q) => n + (x.pos[q - 1] || 0), 0)}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
+					h('div', { class: 'dp-hint' }, `${x.total} ${x.total === 1 ? 'Dienst' : 'Dienste'}` + (kindsOf(s).length > 1 ? ' · ' + kindsOf(s).map((k) => `${k.name} ${k.slots.reduce((n, q) => n + (x.pos[q - 1] || 0), 0)}`).join(' · ') : '') + (x.last ? ` · zuletzt ${fmtDay(x.last)}` : '') + (x.next ? ` · nächster ${fmtDay(x.next)}` : '')),
 					posBoxes.length ? h('div', { class: 'dp-member-pos', title: 'Welche Plätze diese Person übernehmen kann' }, h('span', { class: 'dp-hint' }, 'Plätze:'),
 						...posBoxes.map((b) => h('label', { class: 'dp-mini-switch' + (gp.includes(b.i) ? '' : ' is-na'), title: gp.includes(b.i) ? '' : 'Über die Gruppe nicht freigegeben' }, b.el, h('span', {}, s.positions[b.i - 1])))) : null,
 					p.from || p.until ? h('div', { class: 'dp-hint' }, 'dabei ' + [p.from ? 'ab ' + fmtIso(p.from) : '', p.until ? 'bis ' + fmtIso(p.until) : ''].filter(Boolean).join(' ')) : null,

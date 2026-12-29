@@ -1,19 +1,9 @@
-# Erneuert die App-Store-Screenshots (Ordner screenshots/) bei jeder Änderung an der App.
-# Die info.xml verweist auf diese Bilder im Repo – der App Store zeigt so immer den aktuellen Stand.
+# Erneuert die App-Store-Screenshots (Ordner screenshots/) – nur von Hand.
+# Normalerweise entstehen sie mit tools/screenshots/run.sh vor jeder Version und gehören zum selben Commit:
+# Die info.xml verweist auf den Tag der Version, release.yml prüft das.
 name: Screenshots
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'appinfo/**'
-      - 'lib/**'
-      - 'js/**'
-      - 'css/**'
-      - 'templates/**'
-      - 'img/**'
-      - 'tools/screenshots/**'
-      - '.github/workflows/screenshots.yml'
   workflow_dispatch:
 
 permissions:

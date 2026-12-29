@@ -159,6 +159,7 @@ class SwapService {
         $future = array_filter($this->store->eventsOverlapping(time(), time() + 120 * 86400), fn ($e) => !$e['cancelled'] && $e['id'] !== $eventId);
         $fa = $this->store->assignments(array_column($future, 'id'));
         foreach ($this->teams->members($sid) as $uid => $m) {
+            $uid = (string)$uid;
             if ($uid === $uidA || !empty($m['external'])) {
                 continue; // Personen ohne Konto können Anfragen nicht beantworten
             }
@@ -219,7 +220,7 @@ class SwapService {
             $text = 'Ersatz gesucht: ' . $slot;
             $long = 'Abgegeben von ' . $this->name($from) . '.' . ($note ? "\n„" . $note . '“' : '');
             $sent = [$from];
-            foreach (array_keys($this->teams->members($sid)) as $uid) {
+            foreach (TeamService::uids($this->teams->members($sid)) as $uid) {
                 if (!in_array($uid, $sent, true) && !$this->problems($uid, $ev, $sid, $pos)) {
                     $this->notify->send($uid, 'open', $text . ' – kannst du übernehmen?', $long, 'swap', (string)$id);
                     $sent[] = $uid;
@@ -279,6 +280,9 @@ class SwapService {
             $this->store->closeSwap($id, 'void', $actor);
             throw new \InvalidArgumentException('Der Dienst hat sich inzwischen geändert – Anfrage ist hinfällig.');
         }
+        if ($ev['end'] < time()) {
+            throw new \InvalidArgumentException('Der Termin ist schon vorbei.');
+        }
         $ignore = [[$s['eventId'], $s['serviceId'], $s['position']]];
         if ($s['kind'] === 'trade') {
             $ignore[] = [$s['otherEventId'], $s['otherServiceId'], $s['otherPosition']];
@@ -295,10 +299,14 @@ class SwapService {
             if ($prob = $this->problems($s['from'], $o, $s['otherServiceId'], $s['otherPosition'], $ignore)) {
                 throw new \InvalidArgumentException(implode(' ', $prob));
             }
+        }
+        if (!$this->store->claimSwap($id, 'done', $actor)) {
+            throw new \InvalidArgumentException('Diese Anfrage ist nicht (mehr) offen.');
+        }
+        if ($s['kind'] === 'trade') {
             $this->setSlot($s['otherEventId'], $s['otherServiceId'], $s['otherPosition'], $s['from']);
         }
         $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['to']);
-        $this->store->closeSwap($id, 'done', $actor);
         $this->closeOthers($s['eventId'], $s['serviceId'], $s['position'], $id, $actor);
         $this->settle([$s['from'], $s['to']], $s['eventId'], $s['serviceId']);
         if ($s['kind'] === 'trade') {
@@ -324,14 +332,19 @@ class SwapService {
             throw new \InvalidArgumentException('Der Platz ist inzwischen besetzt.');
         }
         $ev = $this->store->event($s['eventId']);
+        if (!$ev || $ev['end'] < time()) {
+            throw new \InvalidArgumentException('Der Termin ist schon vorbei.');
+        }
         if ($actor === $s['from']) {
             throw new \InvalidArgumentException('Du hast diesen Dienst selbst abgegeben – „Zurückziehen“ nutzen.');
         }
         if ($prob = $this->problems($actor, $ev, $s['serviceId'], $s['position'])) {
             throw new \InvalidArgumentException(implode(' ', $prob));
         }
+        if (!$this->store->claimSwap($id, 'done', $actor)) {
+            throw new \InvalidArgumentException('Jemand anders war schneller – dieser Dienst ist schon vergeben.');
+        }
         $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $actor);
-        $this->store->closeSwap($id, 'done', $actor);
         $this->settle([$s['from'], $actor], $s['eventId'], $s['serviceId']);
         $this->plan->syncCalendars();
         $this->notify->dismiss('swap', (string)$id);
@@ -347,6 +360,9 @@ class SwapService {
         if (!$s || $s['status'] !== 'open' || ($s['from'] !== $actor && !$this->teams->canManage($actor, $s['serviceId']))) {
             throw new \InvalidArgumentException('Diese Anfrage kann nicht zurückgezogen werden.');
         }
+        if (!$this->store->claimSwap($id, 'cancelled', $actor)) {
+            throw new \InvalidArgumentException('Diese Anfrage ist nicht (mehr) offen.');
+        }
         if ($s['kind'] === 'open' && $this->assigned($s['eventId'], $s['serviceId'], $s['position']) === null) {
             $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['from']);
             if ($actor === $s['from']) {
@@ -354,7 +370,6 @@ class SwapService {
             }
             $this->plan->syncCalendars();
         }
-        $this->store->closeSwap($id, 'cancelled', $actor);
         $this->notify->dismiss('swap', (string)$id);
         return $this->store->swap($id);
     }

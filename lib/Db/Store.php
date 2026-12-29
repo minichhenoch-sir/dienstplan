@@ -606,6 +606,15 @@ class Store {
         return $this->insert('dp_series', $data);
     }
 
+    /**
+     * Innerhalb von atomic(): Wer gleichzeitig Termine anlegen will, wartet, bis der andere fertig ist –
+     * sonst legen zwei Aufrufe denselben Termin an.
+     */
+    public function lockSeries(): void {
+        $qb = $this->db->getQueryBuilder();
+        $qb->update('dp_series')->set('weekday', 'weekday')->executeStatement();
+    }
+
     public function deleteSeries(int $id): void {
         $this->deleteWhere('dp_series', ['id' => $id]);
     }
@@ -1017,6 +1026,18 @@ class Store {
 
     public function closeSwap(int $id, string $status, string $by): void {
         $this->update('dp_swaps', $id, ['status' => $status, 'decided' => time(), 'decided_by' => $by]);
+    }
+
+    /** Anfrage schließen, falls sie noch offen ist. @return bool false = jemand anders war schneller */
+    public function claimSwap(int $id, string $status, string $by): bool {
+        $qb = $this->db->getQueryBuilder();
+        return $qb->update('dp_swaps')
+            ->set('status', $qb->createNamedParameter($status))
+            ->set('decided', $qb->createNamedParameter(time(), IQueryBuilder::PARAM_INT))
+            ->set('decided_by', $qb->createNamedParameter($by))
+            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('status', $qb->createNamedParameter('open')))
+            ->executeStatement() > 0;
     }
 
     /**

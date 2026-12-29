@@ -16,7 +16,7 @@ PW='Test-Admin-2026'
 trap 'kill $(cat "$WORK/server.pid" 2>/dev/null) 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 echo "== Nextcloud $NC_VERSION laden"
-curl -sSfL "https://download.nextcloud.com/server/releases/$NC_VERSION.tar.bz2" | tar xj -C "$WORK"
+if [ -n "${NC_TAR:-}" ]; then tar xjf "$NC_TAR" -C "$WORK"; else curl -sSfL "https://download.nextcloud.com/server/releases/$NC_VERSION.tar.bz2" | tar xj -C "$WORK"; fi
 NC="$WORK/nextcloud"
 
 echo "== App einspielen"

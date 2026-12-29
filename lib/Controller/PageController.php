@@ -420,7 +420,7 @@ class PageController extends Controller {
 
         // 3c) Je Person
         $perPerson = [];
-        $personUid = [];
+        $personName = [];
         foreach ($rows as $r) {
             if ($r['cancelled']) {
                 continue;
@@ -431,8 +431,9 @@ class PageController extends Controller {
                         continue;
                     }
                     $pl = $posLabel($services[$sid], $pos);
-                    $personUid[$c['name']] = $c['uid'];
-                    $perPerson[$c['name']][] = [
+                    // nach Kennung, nicht nach Namen – sonst stünden zwei Personen mit gleichem Namen zusammen
+                    $personName[$c['uid']] = $c['name'];
+                    $perPerson[$c['uid']][] = [
                         'day' => $r['week'] ? $r['kwLabel'] : $r['day'],
                         'time' => $r['week'] ? '' : $r['time'],
                         'title' => $r['title'],
@@ -457,7 +458,7 @@ class PageController extends Controller {
             }
             return [PHP_INT_MAX, 0];
         };
-        uksort($perPerson, fn ($a, $b) => ($turnKey($personUid[$a] ?? null) <=> $turnKey($personUid[$b] ?? null)) ?: strnatcasecmp($a, $b));
+        uksort($perPerson, fn ($a, $b) => ($turnKey((string)$a) <=> $turnKey((string)$b)) ?: strnatcasecmp($personName[$a], $personName[$b]));
 
         // 3d) Wochenübersicht: Spalten = Kalenderwochen, Zeilen = Personen, farbige Marke je Dienst
         $matrix = null;
@@ -488,6 +489,7 @@ class PageController extends Controller {
             $usedKeys = [];
             foreach ($wkCols as $c) {
                 foreach ($this->teams->activeMembers($c['id']) as $mu => $m) {
+                    $mu = (string)$mu;
                     if ($mine !== '1' || $mu === $uid) {
                         $people[$mu] ??= ['name' => $name($mu), 'uid' => $mu, 'cells' => [], 'total' => 0];
                     }
@@ -598,9 +600,9 @@ class PageController extends Controller {
                     }
                 }
             }
-            uksort($who, fn ($a, $b) => ($turnKey($a) <=> $turnKey($b)) ?: strnatcasecmp($who[$a], $who[$b]));
+            uksort($who, fn ($a, $b) => ($turnKey((string)$a) <=> $turnKey((string)$b)) ?: strnatcasecmp($who[$a], $who[$b]));
             foreach ($who as $u => $n) {
-                $copies[] = ['uid' => $u, 'label' => 'für ' . $n];
+                $copies[] = ['uid' => (string)$u, 'label' => 'für ' . $n];
             }
         }
         if (!$copies) {
@@ -628,7 +630,7 @@ class PageController extends Controller {
             'paper' => $paper,
             'orient' => $orient,
             'perPerson' => $perPerson,
-            'personUid' => $personUid,
+            'personName' => $personName,
             'copies' => $copies,
             'each' => $each,
             'mark' => $markOn,

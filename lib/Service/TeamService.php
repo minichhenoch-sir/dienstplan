@@ -64,11 +64,13 @@ class TeamService {
         }
         $out = [];
         foreach ($names as $uid => $name) {
+            $uid = (string)$uid; // Benutzernamen nur aus Ziffern macht PHP als Schlüssel zu Zahlen
             $f = $flags[$uid] ?? ['experienced' => true, 'active' => true, 'manual' => false, 'positions' => []]; // Neulinge werden ausdrücklich markiert
             $out[$uid] = ['uid' => $uid, 'name' => $name, 'experienced' => $f['experienced'], 'active' => $f['active'], 'manual' => $f['manual'], 'inGroup' => true,
                 'positions' => $f['positions'] ?? [], 'groupPositions' => $gpos[$uid], 'groups' => $gnames[$uid]] + self::rhythmPart($f);
         }
         foreach ($flags as $uid => $f) {
+            $uid = (string)$uid;
             if ($f['manual'] && !isset($out[$uid]) && $this->settings->personExists($uid)) {
                 $ext = Settings::isExternal($uid);
                 $out[$uid] = ['uid' => $uid, 'name' => $this->settings->displayName($uid), 'experienced' => $f['experienced'], 'active' => $f['active'], 'manual' => true, 'inGroup' => false,
@@ -210,6 +212,11 @@ class TeamService {
         }
         asort($out, SORT_NATURAL | SORT_FLAG_CASE);
         return $out;
+    }
+
+    /** Kennungen aus einer Liste „uid => …“ – immer als Text (Benutzernamen nur aus Ziffern macht PHP als Schlüssel zu Zahlen). @return string[] */
+    public static function uids(array $byUid): array {
+        return array_map('strval', array_keys($byUid));
     }
 
     public function canManage(string $uid, int $serviceId): bool {

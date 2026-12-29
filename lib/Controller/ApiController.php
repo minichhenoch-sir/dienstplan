@@ -93,12 +93,12 @@ class ApiController extends Controller {
         return new JSONResponse(['error' => $msg], Http::STATUS_BAD_REQUEST);
     }
 
-    private static function date(?string $d): ?string {
-        return ($d && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && strtotime($d) !== false) ? $d : null;
+    private static function date($d): ?string {
+        return (is_string($d) && $d !== '' && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) ? $d : null;
     }
 
-    private static function time(?string $t): ?string {
-        return ($t && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t)) ? $t : null;
+    private static function time($t): ?string {
+        return (is_string($t) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t)) ? $t : null;
     }
 
     private static function color($c): ?string {
@@ -575,7 +575,7 @@ class ApiController extends Controller {
         }
         foreach ($members as $u => $m) {
             if (!isset($seen[$u]) && $m['turnus'] !== null) {
-                $this->store->saveMemberRhythm($serviceId, $u, ['turnus' => null]);
+                $this->store->saveMemberRhythm($serviceId, (string)$u, ['turnus' => null]);
             }
         }
         $this->teams->reset();

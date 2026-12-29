@@ -189,7 +189,7 @@ class Settings {
 
     /** @return string[] Nextcloud-Admins */
     public function admins(): array {
-        return array_keys($this->groupUsers('admin'));
+        return array_map('strval', array_keys($this->groupUsers('admin')));
     }
 
     public function groupList(): array {

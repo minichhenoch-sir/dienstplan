@@ -1016,3 +1016,15 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 #dienstplan .dp-rebal li { align-items: flex-start; }
 #dienstplan .dp-rebal li > span:last-child { text-align: right; }
 #dienstplan .dp-rebal s { color: var(--dp-muted); }
+
+/* 1.9.1: In Nextcloud liegt die Kopfleiste (Suche, Glocke) immer über der App – Dialoge deshalb darunter beginnen lassen */
+#dienstplan.dp-embedded {
+	.dp-sheet-wrap { top: var(--header-height, 50px); }
+	.dp-sheet-bg { top: calc(-1 * var(--header-height, 50px)); }
+	.dp-sheet { max-height: min(calc(100% - 16px), 760px); }
+	.dp-sheet.is-full { height: calc(100% - 16px); max-height: calc(100% - 16px); }
+}
+@media (max-width: 760px) {
+	#dienstplan .dp-sheet.is-full { width: 100%; }
+	#dienstplan .dp-ov-sum b { font-size: 18px; }
+}

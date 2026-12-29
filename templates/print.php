@@ -202,9 +202,9 @@ $margin = ['A3' => 15, 'A4' => 12, 'A5' => 9][$_['paper']] + ($_['layout'] === '
 
 	<?php else: ?>
 		<div class="dp-persons">
-			<?php foreach ($_['perPerson'] as $who => $list): if ($_['each'] && ($_['personUid'][$who] ?? null) !== $me) { continue; } ?>
+			<?php foreach ($_['perPerson'] as $who => $list): if ($_['each'] && (string)$who !== $me) { continue; } ?>
 				<section class="dp-person">
-					<h2><?php p($who); ?> <span class="count"><?php p((string)count($list)); ?></span></h2>
+					<h2><?php p($_['personName'][$who]); ?> <span class="count"><?php p((string)count($list)); ?></span></h2>
 					<table>
 						<?php foreach ($list as $l): ?>
 							<tr class="<?php p($l['draft'] ? 'draft' : ''); ?>"><td class="d"><?php p($l['day']); ?><?php if ($l['time']) { ?> <span class="t"><?php p($l['time']); ?></span><?php } ?></td><td class="w"><span class="s" style="--svc: <?php p($l['color']); ?>"><?php p($l['slot']); ?></span> <span class="ti"><?php p($l['title']); ?></span></td></tr>

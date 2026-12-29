@@ -405,7 +405,7 @@ class CalendarService {
             }
         }
 
-        $people = array_unique(array_merge(array_keys($this->teams->everyone()), array_keys($perUser)));
+        $people = array_unique(array_merge(TeamService::uids($this->teams->everyone()), TeamService::uids($perUser)));
         foreach ($people as $uid) {
             if (Settings::isExternal($uid)) {
                 continue; // ohne Konto: kein eigener Kalender
@@ -456,7 +456,7 @@ class CalendarService {
             $want[] = 'principal:principals/groups/' . rawurlencode($g['gid']);
         }
         foreach ($this->teams->members($svc['id']) as $uid => $m) {
-            if (!$m['inGroup'] && empty($m['external']) && $uid !== $svc['sharedOwner']) {
+            if (!$m['inGroup'] && empty($m['external']) && (string)$uid !== $svc['sharedOwner']) {
                 $want[] = 'principal:principals/users/' . $uid;
             }
         }
@@ -486,7 +486,7 @@ class CalendarService {
                 $want[] = 'principal:principals/groups/' . rawurlencode($g['gid']);
             }
             foreach ($this->teams->members($svc['id']) as $uid => $m) {
-                if (!$m['inGroup'] && empty($m['external']) && $uid !== $owner) {
+                if (!$m['inGroup'] && empty($m['external']) && (string)$uid !== $owner) {
                     $want[] = 'principal:principals/users/' . $uid;
                 }
             }
