@@ -190,6 +190,9 @@ class CalendarImport {
         $mode = $this->settings->calImport();
         $owner = $app['owner'];
         $this->defer(function () use ($ids, $sid, $mode, $owner): void {
+            // ganztägig Mo–So: gilt für die Termine dieser Woche
+            $week = $this->plan->spreadWeeks();
+            $ids = array_values(array_unique(array_merge(...array_map(fn ($i) => $week[$i] ?? [$i], $ids))));
             if ($sid && $mode !== 'create') {
                 $evs = array_filter(array_map(fn ($i) => $this->store->event($i), $ids));
                 $tz = $this->settings->timezone();
@@ -228,7 +231,8 @@ class CalendarImport {
             return;
         }
         $t = $this->times($ve);
-        if (!$t || ($t['start'] === $ev['start'] && $t['end'] === $ev['end'] && $t['allweek'] === $ev['allweek'])) {
+        // ein vorhandener Termin wird nicht zum Wochen-Eintrag
+        if (!$t || ($t['allweek'] && !$ev['allweek']) || ($t['start'] === $ev['start'] && $t['end'] === $ev['end'] && $t['allweek'] === $ev['allweek'])) {
             $this->defer(fn () => null); // nur Inhalt geändert: beim Abgleich wieder auf den Stand der App bringen
             return;
         }

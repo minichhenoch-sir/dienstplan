@@ -11,8 +11,9 @@ namespace OCA\Dienstplan\Service;
  * „Neuling nie allein“ (je Dienst schaltbar), feste Paare (A nur zusammen mit B).
  * Bewertung: wenige Dienste bisher (je Dienst), Mindestabstand (über alle Dienste),
  * großer Abstand zum letzten Dienst, ausgeglichene Platzverteilung, wechselnde Partner.
- * Rhythmus (je Dienst wählbar): „alle N Wochen“ als Ziel (Bewertung) oder fest (Regel), oder fester Turnus
- * (feste Reihenfolge der Personen, die immer wieder durchläuft). Vorrang der Plätze: wichtigere Plätze
+ * Rhythmus (je Dienst wählbar): „alle N Wochen“ als Ziel (Bewertung) oder fest (Regel), oder feste Reihenfolge
+ * („turnus“: Anna, Ben, Clara, wieder Anna …). Wer dran ist, ergibt sich nur aus der Reihenfolge und wird gemerkt; kann die
+ * Person nicht, springt jemand ein, ohne dass sich etwas verschiebt. Vorrang der Plätze: wichtigere Plätze
  * bekommen bei gleicher Gesamtbewertung die besser passende Person.
  * Feste Gruppen: werden nur zusammen eingeteilt. Fehlt jemand (höchstens die Hälfte), wird nur für ihn Ersatz gesucht.
  */
@@ -195,35 +196,203 @@ class Planner {
         return ($this->people[$uid]['rhythmStart'] ?? null) ? $o === 0 : $o >= 0;
     }
 
-    /** Wer ist im Turnus als Nächstes dran? Stelle nach der zuletzt eingeteilten Person (bei mehreren Plätzen: nach der letzten der Gruppe). */
-    private function turnCursor(int $start): int {
-        $m = count($this->turnOrder);
-        $last = null;
-        foreach ($this->starts as $u => $ts) {
-            if (!isset($this->turnOrder[$u])) {
-                continue;
+    /** Woche mit einer Besetzung für alle Termine (Wochendienst oder „ganze Woche“ beim Termin)? */
+    private function isWeek(int $ts): bool {
+        return ($this->service['period'] ?? 'event') === 'week' || (!empty($this->service['weeks']) && isset($this->service['weeks'][$this->weekOf($ts)]));
+    }
+
+    // ---- Feste Reihenfolge ----
+    /** @var array<string,array{start:int,due:string[],known:bool,set:string[]}> je Termin (bzw. Woche): wer dran war (known) und wer eingeteilt war */
+    private array $units = [];
+    /** @var array<string,int> wie oft eingesprungen */
+    private array $subs = [];
+    /** @var array<string,true> wer am gerade geplanten Termin dran ist */
+    private array $due = [];
+    /** @var array<string,int> uid => in wie vielen Terminen wieder dran */
+    private array $nextIn = [];
+    /** @var int[] Beginne der früheren Termine, jüngste zuerst */
+    private array $recent = [];
+
+    /** Gemerkte Reihenfolge früherer Termine (Zeilen mit uid, event_id, start_ts); nach addHistory() aufrufen. */
+    public function addTurns(array $rows): void {
+        if ($this->rhythm !== 'turnus') {
+            return;
+        }
+        $due = [];
+        foreach ($rows as $r) {
+            $k = $this->occKey((int)$r['event_id'], (int)$r['start_ts']);
+            $due[$k]['start'] = min($due[$k]['start'] ?? PHP_INT_MAX, (int)$r['start_ts']);
+            $due[$k]['uids'][(string)$r['uid']] = true;
+        }
+        foreach ($due as $k => $d) {
+            $this->units[$k] ??= ['start' => $d['start'], 'due' => [], 'known' => false, 'set' => []];
+            $this->units[$k]['due'] = array_map('strval', array_keys($d['uids']));
+            $this->units[$k]['known'] = true;
+        }
+        foreach ($this->units as $u) {
+            $this->countSubs($u);
+        }
+    }
+
+    private function countSubs(array $unit): void {
+        foreach ($unit['known'] ? array_diff($unit['set'], $unit['due']) : [] as $u) {
+            $this->subs[$u] = ($this->subs[$u] ?? 0) + 1;
+        }
+    }
+
+    /** Darf die Person grundsätzlich auf diesen Platz (ohne den einzelnen Termin zu betrachten)? */
+    private function mayAt(string $uid, int $pos): bool {
+        $list = array_filter($this->people[$uid]['allowed'] ?? ($this->people[$uid]['positions'] ?? []), fn ($p) => $p >= 1 && $p <= $this->n);
+        $team = $this->teams[$this->teamOf[$uid] ?? 0]['position'] ?? 0;
+        return (!$list || in_array($pos, $list, true)) && (!$team || $this->kind[$pos] === $team);
+    }
+
+    /** @var ?array<int,array{slots:int[],order:string[],simple:bool}> */
+    private ?array $rings = null;
+
+    /**
+     * Unabhängige Reihenfolgen: Plätze, die sich Personen teilen, haben eine gemeinsame; haben zwei Plätze ganz
+     * verschiedene Personen, läuft jeder für sich. „simple“ = alle dürfen alles, dann genügt die Stelle nach der letzten Person.
+     */
+    private function rings(): array {
+        if ($this->rings !== null) {
+            return $this->rings;
+        }
+        $of = array_combine($this->kinds, $this->kinds);
+        $can = [];
+        foreach (array_map('strval', array_keys($this->turnOrder)) as $u) {
+            if ($this->n === 1 && $this->service['newbieRule'] && empty($this->people[$u]['experienced'])) {
+                continue; // darf nie allein – käme also nie wirklich dran
             }
-            foreach ($ts as $t) {
-                if ($t < $start && ($last === null || $t > $last)) {
-                    $last = $t;
+            $can[$u] = array_values(array_unique(array_map(fn ($p) => $this->kind[$p], array_filter(range(1, $this->n), fn ($p) => $this->mayAt($u, $p)))));
+            foreach ($can[$u] as $k) {
+                [$from, $to] = [$of[$k], $of[$can[$u][0]]];
+                $of = array_map(fn ($x) => $x === $from ? $to : $x, $of);
+            }
+        }
+        $this->rings = [];
+        foreach (array_unique($of) as $ring) {
+            $kinds = array_keys($of, $ring, true);
+            $order = array_values(array_filter(array_map('strval', array_keys($can)), fn ($u) => $can[$u] && $of[$can[$u][0]] === $ring));
+            $this->rings[] = ['slots' => array_values(array_filter(range(1, $this->n), fn ($p) => in_array($this->kind[$p], $kinds, true))), 'order' => $order,
+                'simple' => !array_filter($order, fn ($u) => count($can[$u]) < count($kinds) || isset($this->teamOf[$u]))];
+        }
+        return $this->rings;
+    }
+
+    /** Passen die Personen zusammen auf die Plätze? */
+    private function seats(array $uids, array $slots): bool {
+        $at = [];
+        $try = function (string $u, array &$seen) use (&$try, &$at, $slots): bool {
+            foreach ($slots as $p) {
+                if (isset($seen[$p]) || !$this->mayAt($u, $p)) {
+                    continue;
+                }
+                $seen[$p] = true;
+                if (!isset($at[$p]) || $try($at[$p], $seen)) {
+                    $at[$p] = $u;
+                    return true;
                 }
             }
-        }
-        if ($last === null || !$m) {
-            return 0;
-        }
-        $set = [];
-        foreach ($this->starts as $u => $ts) {
-            if (isset($this->turnOrder[$u]) && in_array($last, $ts, true)) {
-                $set[$this->turnOrder[$u]] = true;
+            return false;
+        };
+        foreach ($uids as $u) {
+            $seen = [];
+            if (!$try((string)$u, $seen)) {
+                return false;
             }
         }
-        foreach (array_keys($set) as $i) {
-            if (!isset($set[($i + 1) % $m])) {
+        return true;
+    }
+
+    /** Stelle nach der letzten Person einer Gruppe, die zusammen dran war. @param array<int,mixed> $at Stellen */
+    private static function after(array $at, int $m): int {
+        foreach (array_keys($at) as $i) {
+            if (!isset($at[($i + 1) % $m])) {
                 return ($i + 1) % $m;
             }
         }
         return 0;
+    }
+
+    /**
+     * Wer ist laut fester Reihenfolge dran? Hängt nur von der Reihenfolge und den früheren Terminen ab –
+     * nicht davon, wer kann oder eingesprungen ist.
+     * @return string[]
+     */
+    private function dueFor(array $ev, string $key): array {
+        $before = array_filter($this->units, fn ($u, $k) => $k !== $key && $u['start'] < $ev['start'], ARRAY_FILTER_USE_BOTH);
+        uasort($before, fn ($a, $b) => $a['start'] <=> $b['start']);
+        $this->recent = array_reverse(array_column($before, 'start'));
+        $out = [];
+        $this->nextIn = [];
+        foreach ($this->rings() as ['slots' => $slots, 'order' => $order, 'simple' => $simple]) {
+            $m = count($order);
+            if (!$m) {
+                continue;
+            }
+            $idx = array_flip($order);
+            $ptr = 0;
+            $wait = []; // übergangen, weil kein passender Platz frei war: kommt als Erstes dran
+            foreach ($before as $u) {
+                // vor 1.12.0 und nach „gleichmäßig verteilen“ ist nur bekannt, wer eingeteilt war
+                $at = array_intersect_key($idx, array_flip($u['known'] ? $u['due'] : $u['set']));
+                if (!$at) {
+                    continue;
+                }
+                if ($simple) {
+                    $ptr = self::after(array_flip($at), $m);
+                    continue;
+                }
+                $new = array_diff_key($at, $wait);
+                $wait = array_diff_key($wait, $at);
+                $far = $new ? max(array_map(fn ($i) => ($i - $ptr + $m) % $m, $new)) : -1;
+                for ($d = 0; $d < $far; $d++) {
+                    $p = $order[($ptr + $d) % $m];
+                    if (!isset($at[$p])) {
+                        $wait[$p] = true;
+                    }
+                }
+                $ptr = ($ptr + $far + 1) % $m;
+            }
+            $queue = array_map('strval', array_keys($wait));
+            for ($d = 0; $d < $m; $d++) {
+                $p = $order[($ptr + $d) % $m];
+                if (!isset($wait[$p])) {
+                    $queue[] = $p;
+                }
+            }
+            $queue = array_values(array_filter($queue, fn ($u) => $this->inWindow($u, $ev)));
+            $pick = [];
+            foreach ($queue as $u) {
+                if (count($pick) >= count($slots)) {
+                    break;
+                }
+                if (in_array($u, $pick, true)) {
+                    continue;
+                }
+                $with = isset($this->teamOf[$u]) ? array_values(array_intersect($this->teams[$this->teamOf[$u]]['uids'], $queue)) : [$u];
+                if ($this->seats(array_merge($pick, $with), $slots)) {
+                    $pick = array_merge($pick, $with);
+                }
+            }
+            foreach (array_values(array_diff($queue, $pick)) as $i => $u) {
+                $this->nextIn[$u] = intdiv($i, count($slots)) + 1;
+            }
+            $out = array_merge($out, $pick);
+        }
+        return $out;
+    }
+
+    /** Reihenfolge für diesen Termin bestimmen; $known = schon gemerkt (bei vorhandenen Einteilungen) */
+    private function setDue(array $ev, string $key, ?array $known = null): void {
+        $this->due = $this->rhythm === 'turnus' ? array_fill_keys($this->dueFor($ev, $key), true) : [];
+        if (!empty($this->units[$key]['known'])) {
+            $known ??= $this->units[$key]['due']; // Rest einer Woche, die schon eingeteilt ist
+        }
+        if ($known !== null && $this->due) {
+            $this->due = array_fill_keys($known, true);
+        }
     }
 
     /** Darf die Person auf diesen Platz? (keine Angabe = alle Plätze) */
@@ -238,7 +407,7 @@ class Planner {
     }
 
     private function occKey(int $eventId, int $start): string {
-        return ($this->service['period'] ?? 'event') === 'week' ? 'w' . $this->weekOf($start) : 'e' . $eventId;
+        return $this->isWeek($start) ? 'w' . $this->weekOf($start) : 'e' . $eventId;
     }
 
     private function remember(string $key, int $start, int $pos, string $uid): void {
@@ -262,7 +431,7 @@ class Planner {
     public function addHistory(array $rows): void {
         $byEvent = [];
         foreach ($rows as $r) {
-            if (($this->service['period'] ?? 'event') === 'week') {
+            if ($this->isWeek((int)$r['start_ts'])) {
                 // Wochendienst: zählt einmal je Woche, nicht je Termin
                 $k = $r['uid'] . '|' . $this->weekOf((int)$r['start_ts']);
                 if (isset($this->seenWeek[$k])) {
@@ -276,7 +445,17 @@ class Planner {
         // für Aufrück-Regeln: auch Wochendienst-Zeilen jedes Termins merken
         foreach ($rows as $r) {
             $this->remember($this->occKey((int)$r['event_id'], (int)$r['start_ts']), (int)$r['start_ts'], (int)$r['position'], (string)$r['uid']);
+            if ($this->rhythm === 'turnus') {
+                $k = $this->occKey((int)$r['event_id'], (int)$r['start_ts']);
+                $this->units[$k] ??= ['start' => (int)$r['start_ts'], 'due' => [], 'known' => false, 'set' => []];
+                $this->units[$k]['start'] = min($this->units[$k]['start'], (int)$r['start_ts']);
+                $this->units[$k]['set'][] = (string)$r['uid'];
+            }
         }
+        foreach ($this->units as &$unit) {
+            $unit['set'] = array_values(array_unique($unit['set']));
+        }
+        unset($unit);
         foreach ($byEvent as $uids) {
             $this->countPairs(array_unique($uids));
         }
@@ -309,7 +488,7 @@ class Planner {
 
     /**
      * Einen Termin einteilen und das Ergebnis vormerken (auch im gemeinsamen Stand).
-     * @return array{assign: array<int,string>, warnings: string[]}
+     * @return array{assign: array<int,string>, warnings: string[], due: string[]} due: wer laut fester Reihenfolge dran ist
      */
     /** Beginne aller Termine der gerade geplanten Woche (Wochendienst) */
     private array $groupStarts = [];
@@ -371,7 +550,7 @@ class Planner {
         };
         $avail = $mkAvail();
         $this->markDoubles($avail, $group);
-        $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
+        $this->setDue(['start' => $gStart] + $ev, $key);
         // viele Plätze oder feste Gruppen: Suche mit begrenzter Breite statt alle Möglichkeiten durchzuprobieren
         $wide = $this->n > 2 || $this->teams;
         $best = [];
@@ -412,9 +591,9 @@ class Planner {
                 // Vorrang: Bewertung um eine große Konstante verschoben und gewichtet → bei voller Besetzung bekommt
                 // der wichtigere Platz die besser passende Person, fehlen Leute, wird er zuerst besetzt
                 $w = $this->posWeight[$pos] ?? 1.0;
-                // (der Turnus-Abstand wird nicht gewichtet – sonst bekäme die erste Person im Turnus immer denselben Platz)
+                // (die Reihenfolge wird nicht gewichtet – sonst bekäme die erste Person immer denselben Platz)
                 $b = $this->baseScore($u, $pos, $ev['start']);
-                $search($pos + 1, $score + $this->turnTerm($u) + ($w === 1.0 && !$this->hasPrio ? $b : $w * ($b - 1e6) + 1e6));
+                $search($pos + 1, $score + $this->turnTerm($u, $ev['start']) + ($w === 1.0 && !$this->hasPrio ? $b : $w * ($b - 1e6) + 1e6));
                 unset($cur[$pos]);
             }
             // Platz leer lassen (nur als Notlösung – volle Besetzungen gewinnen immer)
@@ -484,7 +663,7 @@ class Planner {
         ksort($best);
         foreach ($best as $pos => $uid) {
             $wk = $uid . '|' . $this->weekOf($gStart);
-            if (($this->service['period'] ?? 'event') !== 'week' || !isset($this->seenWeek[$wk])) {
+            if (!$this->isWeek($gStart) || !isset($this->seenWeek[$wk])) {
                 $this->record($uid, $pos, $ev['start']); // Wochendienst: schon gezählte Woche nicht doppelt zählen
             }
             $this->seenWeek[$wk] = true;
@@ -492,6 +671,11 @@ class Planner {
             foreach ($group as $g) {
                 $this->ctx->record($uid, $g['start'], !empty($g['allweek']));
             }
+        }
+        $due = array_map('strval', array_keys($this->due));
+        if ($this->rhythm === 'turnus') {
+            $this->units[$key] = ['start' => $gStart, 'due' => $due, 'known' => true, 'set' => array_values(array_unique($best))];
+            $this->countSubs($this->units[$key]);
         }
         $this->groupStarts = [];
         $this->weekEntry = false;
@@ -501,7 +685,7 @@ class Planner {
         foreach ($group as $g) {
             $this->ctx->addBusy($g['start'], $g['end'], $best, !empty($g['allweek']), (int)$g['id'], (int)($this->service['id'] ?? 0));
         }
-        return ['assign' => $best, 'warnings' => $warnings];
+        return ['assign' => $best, 'warnings' => $warnings, 'due' => $due];
     }
 
     /** @var array<int,bool> Plätze, die bei der Suche vorerst offen bleiben */
@@ -676,7 +860,7 @@ class Planner {
         $sc = [];
         foreach ($avail as $u) {
             foreach ($this->kinds as $k) {
-                $sc[$u][$k] = $this->allowedAt($u, $k) || $this->allowedKind($u, $k) ? $this->turnTerm($u) + ($this->posWeight[$k] ?? 1.0) * $this->baseScore($u, $k, $start) : null;
+                $sc[$u][$k] = $this->allowedAt($u, $k) || $this->allowedKind($u, $k) ? $this->turnTerm($u, $start) + ($this->posWeight[$k] ?? 1.0) * $this->baseScore($u, $k, $start) : null;
             }
         }
         $all = array_filter(array_merge(...array_map('array_values', array_values($sc)) ?: [[]]), fn ($x) => $x !== null);
@@ -1001,20 +1185,32 @@ class Planner {
         return $v;
     }
 
-    /** Turnus: Stelle der als Nächstes dran ist (wird je Termin neu bestimmt) */
-    private int $cursor = 0;
-
     private function score(string $uid, int $pos, int $start): float {
-        return $this->turnTerm($uid) + $this->baseScore($uid, $pos, $start);
+        return $this->turnTerm($uid, $start) + $this->baseScore($uid, $pos, $start);
     }
 
-    /** Fester Turnus: Abstand zur Stelle, die dran ist (bestimmt die Wahl; Anzahl/Abstand zählen dann nicht) */
-    private function turnTerm(string $uid): float {
-        if ($this->rhythm !== 'turnus' || !isset($this->turnOrder[$uid])) {
+    /**
+     * Feste Reihenfolge: Wer dran ist, hat keinen Zuschlag. Alle anderen sind nur Ersatz – am liebsten jemand, der selten
+     * einspringt und weder gerade dran war noch gleich wieder dran ist.
+     */
+    private function turnTerm(string $uid, int $start): float {
+        if ($this->rhythm !== 'turnus' || isset($this->due[$uid])) {
             return 0.0;
         }
-        $m = count($this->turnOrder);
-        return 1000.0 * (($this->turnOrder[$uid] - $this->cursor + $m) % $m);
+        $before = array_filter($this->starts[$uid] ?? [], fn ($t) => $t < $start);
+        $gap = $this->nextIn[$uid] ?? 1;
+        if ($before) {
+            $last = max($before);
+            $ago = 1;
+            foreach ($this->recent as $t) {
+                if ($t <= $last || $ago >= $gap) {
+                    break;
+                }
+                $ago++;
+            }
+            $gap = min($gap, $ago);
+        }
+        return 5000.0 + 600.0 * ($this->subs[$uid] ?? 0) + ($gap <= 1 ? 3000.0 : ($gap === 2 ? 800.0 : 0.0)) - 50.0 * min($gap, 10);
     }
 
     private function baseScore(string $uid, int $pos, int $start): float {
@@ -1061,12 +1257,13 @@ class Planner {
     /**
      * Kandidaten für einen Platz, sortiert nach Eignung.
      * @param array<int,string> $current aktuelle Besetzung des Termins (Platz => uid)
+     * @param ?string[] $due wer laut fester Reihenfolge an diesem Termin dran ist, falls schon gemerkt
      */
-    public function candidates(array $ev, int $pos, array $current, callable $name, array $group = []): array {
+    public function candidates(array $ev, int $pos, array $current, callable $name, array $group = [], ?array $due = null): array {
         $out = [];
         $group = $group ?: [$ev];
         $gStart = min(array_column($group, 'start'));
-        $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
+        $this->setDue(['start' => $gStart] + $ev, $this->occKey((int)$ev['id'], $gStart), $due);
         $this->markDoubles(array_map('strval', array_keys($this->people)), $group);
         $this->blocked = []; // wird unten je Person geprüft und begründet
         foreach (array_map('strval', array_keys($this->people)) as $u) {
@@ -1099,7 +1296,7 @@ class Planner {
             if (!$this->rhythmAllows($u, $gStart)) {
                 $viol[] = $name($u) . ' ist laut festem Rhythmus (alle ' . $this->rhythmWeeks($u) . ' Wochen) jetzt nicht dran.';
             }
-            $out[] = ['uid' => $u, 'available' => $ok, 'reason' => $why, 'violations' => $viol, 'count' => $this->count[$u], 'also' => $also,
+            $out[] = ['uid' => $u, 'available' => $ok, 'reason' => $why, 'violations' => $viol, 'count' => $this->count[$u], 'also' => $also, 'due' => isset($this->due[$u]),
                 // Rest einer festen Gruppe zuerst anbieten
                 'score' => (isset($this->teamOf[$u]) && array_intersect($this->teams[$this->teamOf[$u]]['uids'], array_diff($current, [$u])) ? -2000 : 0) + ($ok ? 0 : 10000) + ($viol ? 5000 : 0) + $this->score($u, $pos, $ev['start'])];
         }

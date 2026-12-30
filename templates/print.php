@@ -173,13 +173,6 @@ $margin = ['A3' => 15, 'A4' => 12, 'A5' => 9][$_['paper']] + ($_['layout'] === '
 					<thead><tr class="h-title"><th colspan="7"><h2><?php p($m['title']); ?></h2></th></tr><tr><th>Mo</th><th>Di</th><th>Mi</th><th>Do</th><th>Fr</th><th>Sa</th><th>So</th></tr></thead>
 					<tbody>
 					<?php foreach ($m['weeks'] as $wk): ?>
-						<?php foreach ($wk['weekItems'] as $r): ?>
-							<tr class="r-week"><td colspan="7"><span class="wk-t"><?php p($r['title']); ?></span>
-								<?php foreach ($r['svc'] as $sid => $x): $c = current(array_filter($cols, fn ($c) => $c['id'] === $sid)); ?>
-									<span class="ln<?php p($x['draft'] ? ' draft' : ''); ?>" style="--svc: <?php p($c['color']); ?>"><b><?php p($c['name']); ?>:</b> <?php $k = 0; foreach ($x['cells'] as $cell): if ($k++) { p(', '); } ?><span class="<?php p(($isMe($cell) ? 'me' : '') . ($cell['name'] === null ? ' open' : '') . (count($c['positions']) > 1 ? ' pc' : '')); ?>" style="--pc: <?php p($cell['color']); ?>"><?php p($cell['name'] ?? 'offen'); ?></span><?php endforeach; ?></span>
-								<?php endforeach; ?>
-							</td></tr>
-						<?php endforeach; ?>
 						<tr class="r-days<?php p(array_filter($wk['days'], fn ($d) => !$d['out'] && $d['items']) ? '' : ' is-empty'); ?>">
 						<?php foreach ($wk['days'] as $d): ?>
 							<td class="<?php p(($d['out'] ? 'out' : '') . (!$d['out'] && $d['hol'] ? ' is-hol' : '') . (!$d['out'] && $d['fer'] ? ' is-fer' : '')); ?>"><div class="n"><?php p((string)$d['n']); ?><?php if (!$d['out'] && $d['hol']) { ?> <span class="hol"><?php p($d['hol']); ?></span><?php } ?></div>

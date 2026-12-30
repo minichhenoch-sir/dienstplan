@@ -17,7 +17,7 @@ use OCP\IUserManager;
 class TransferService {
     public const FORMAT = 'dienstplan-umzug';
     /** Alles, was zur App gehört. Nicht dabei (gilt nur auf dem alten Server): dp_links, dp_push, dp_logins */
-    public const TABLES = ['dp_services', 'dp_members', 'dp_pairs', 'dp_teams', 'dp_series', 'dp_events', 'dp_event_svc', 'dp_assign',
+    public const TABLES = ['dp_services', 'dp_members', 'dp_pairs', 'dp_teams', 'dp_series', 'dp_events', 'dp_event_svc', 'dp_assign', 'dp_turns',
         'dp_absence', 'dp_swaps', 'dp_persons', 'dp_groups', 'dp_cast', 'dp_told', 'dp_sent'];
     /** App-Einstellungen, die Nextcloud selbst verwaltet oder die nur auf diesem Server gelten */
     private const CONFIG_SKIP = ['installed_version', 'enabled', 'types', 'vapid_private', 'vapid_public', 'ferien_cache', 'ferien_fail'];
@@ -112,7 +112,7 @@ class TransferService {
     private static function mapPeople(array &$data, callable $f): void {
         $one = fn ($u) => $u === null || $u === '' ? $u : $f((string)$u);
         $list = fn (array $l) => array_values(array_unique(array_map(fn ($u) => $f((string)$u), array_filter($l, fn ($u) => is_string($u) || is_int($u)))));
-        $cols = ['dp_members' => ['uid'], 'dp_pairs' => ['uid_a', 'uid_b'], 'dp_assign' => ['uid'], 'dp_absence' => ['uid'], 'dp_told' => ['uid'],
+        $cols = ['dp_members' => ['uid'], 'dp_pairs' => ['uid_a', 'uid_b'], 'dp_assign' => ['uid'], 'dp_turns' => ['uid'], 'dp_absence' => ['uid'], 'dp_told' => ['uid'],
             'dp_swaps' => ['from_uid', 'to_uid', 'decided_by'], 'dp_services' => ['shared_owner']];
         foreach ($cols as $t => $names) {
             foreach ($data['tables'][$t] as &$r) {
@@ -229,8 +229,10 @@ class TransferService {
         $this->check($file);
         $data = ['tables' => [], 'config' => $file['config'] ?? null, 'prefs' => $file['prefs'] ?? null];
         foreach (self::TABLES as $t) {
-            $rows = $file['tables'][$t] ?? null;
-            if (!is_array($rows) || count($rows) !== (int)($file['counts'][$t] ?? -1)) {
+            // Dateien vor 1.12.0 kennen die gemerkte Reihenfolge noch nicht
+            $old = $t === 'dp_turns' && !isset($file['tables'][$t]) && !isset($file['counts'][$t]);
+            $rows = $old ? [] : ($file['tables'][$t] ?? null);
+            if (!is_array($rows) || (!$old && count($rows) !== (int)($file['counts'][$t] ?? -1))) {
                 throw new \InvalidArgumentException('Die Datei ist unvollständig oder beschädigt (' . $t . ').');
             }
             foreach ($rows as $r) {

@@ -793,6 +793,7 @@ class ApiController extends Controller {
         }
         $id = isset($b['id']) && (int)$b['id'] > 0 ? (int)$b['id'] : null;
         $before = $id ? $this->store->oneSeries($id) : null;
+        $d['weekServices'] = array_values(array_intersect(isset($b['weekServices']) ? $this->serviceIds($b['weekServices']) : ($before['weekServices'] ?? []), $d['services']));
         $this->store->saveSeries($id, $d);
         $outside = 0;
         if ($before) {
@@ -833,8 +834,7 @@ class ApiController extends Controller {
         if (!$this->lead()) {
             return $this->forbidden('Termine löschen nur Gesamtverantwortliche.');
         }
-        $this->store->deleteOpenSeriesEvents($id, time(), true, $all);
-        $this->store->deleteSeries($id);
+        $this->plan->removeSeries($id, $all);
         $this->sync();
         return new JSONResponse(['series' => $this->store->series()]);
     }
@@ -880,7 +880,11 @@ class ApiController extends Controller {
         if (isset($b['cancelled'])) {
             $data['cancelled'] = self::bool($b['cancelled']) ? 1 : 0;
         }
-        if (isset($b['date']) && self::bool($b['allweek'] ?? false)) {
+        $before = $id ? $this->store->event($id) : null;
+        // „Ganze Woche“ hieß früher ein eigener Eintrag Mo–So. Jetzt: gleiche Person bei allen Terminen der Woche
+        $entry = $before && $before['allweek'];
+        $weekSvcs = isset($b['weekServices']) ? $this->serviceIds($b['weekServices']) : (!$entry && self::bool($b['allweek'] ?? false) ? $this->serviceIds($b['services'] ?? []) : null);
+        if (isset($b['date']) && $entry && self::bool($b['allweek'] ?? false)) {
             // ganze Woche: Montag 0 Uhr bis nächster Montag 0 Uhr
             $date = self::date($b['date']);
             if (!$date) {
@@ -914,25 +918,33 @@ class ApiController extends Controller {
         if ($services !== null && !$services && $id && in_array($b['scope'] ?? '', ['following', 'all'], true)) {
             return $this->bad('Bitte mindestens einen Dienst wählen.');
         }
-        $before = $id ? $this->store->event($id) : null;
         if ($id && !$before) {
             return new JSONResponse(['error' => 'Termin nicht gefunden.'], Http::STATUS_NOT_FOUND);
         }
         // Termin einer Reihe: „dieser und alle folgenden“ bzw. „alle“
         $scope = in_array($b['scope'] ?? '', ['following', 'all'], true) ? (string)$b['scope'] : 'one';
         if ($before && $before['series'] && $scope !== 'one' && !isset($data['cancelled'])) {
-            return $this->saveSeriesEvents($before, $data, $services, $scope);
+            return $this->saveSeriesEvents($before, $data, $services, $scope, $weekSvcs);
         }
         $id = $this->store->saveEvent($id, $data);
         if ($services !== null) {
             $this->store->setEventServices($id, $services);
+        }
+        $others = [];
+        if ($weekSvcs !== null && !$entry) {
+            $now = $this->store->event($id);
+            foreach ($this->plan->saveWeek($now, $weekSvcs) as $s) {
+                if ($n = $this->plan->weekDiffers($now, $s)) {
+                    $others[] = ['service' => $s, 'events' => $n];
+                }
+            }
         }
         if (!empty($data['cancelled'])) {
             $this->store->voidSwaps($id, $this->uid); // offene Tauschanfragen sind damit hinfällig
         }
         $this->changes->settle($this->uid, [$id]);
         $this->sync();
-        return new JSONResponse(['id' => $id]);
+        return new JSONResponse(['id' => $id, 'weekOthers' => $others]);
     }
 
     /**
@@ -940,7 +952,7 @@ class ApiController extends Controller {
      * Titel, Farbe, Dienste und Uhrzeit (bei wöchentlichen Reihen auch der Tag) gelten für alle betroffenen Termine;
      * die Reihe selbst wird angepasst, damit künftig ergänzte Termine passen. „Folgende“ teilt die Reihe.
      */
-    private function saveSeriesEvents(array $before, array $data, ?array $services, string $scope): JSONResponse {
+    private function saveSeriesEvents(array $before, array $data, ?array $services, string $scope, ?array $weekSvcs = null): JSONResponse {
         $tz = $this->settings->timezone();
         $series = $this->store->oneSeries((int)$before['series']);
         if (!$series) {
@@ -972,6 +984,7 @@ class ApiController extends Controller {
         if ($services !== null && $services) {
             $def['services'] = $services;
         }
+        $def['weekServices'] = array_values(array_intersect($weekSvcs ?? $series['weekServices'], $def['services']));
         if (isset($data['special'])) {
             $def['special'] = $data['special'] >= 1;
         }
@@ -1033,6 +1046,9 @@ class ApiController extends Controller {
             if ($services !== null && $services) {
                 $this->store->setEventServices($e['id'], $services);
             }
+            if ($weekSvcs !== null && !$e['cancelled'] && !$e['allweek']) {
+                $this->plan->saveWeek($this->store->event($e['id']), $weekSvcs);
+            }
             $count++;
         }
         $this->plan->generateSeries((new \DateTimeImmutable('today', $tz))->format('Y-m-d'), (new \DateTimeImmutable('today', $tz))->modify('+6 months')->format('Y-m-d'));
@@ -1071,9 +1087,26 @@ class ApiController extends Controller {
     }
 
     #[NoAdminRequired]
-    public function deleteEvent(int $id): JSONResponse {
+    public function deleteEvent(int $id, string $scope = 'one'): JSONResponse {
         if (!$this->lead()) {
             return $this->forbidden('Termine löschen nur Gesamtverantwortliche.');
+        }
+        $ev = $this->store->event($id);
+        $series = $ev && $ev['series'] !== null ? $this->store->oneSeries($ev['series']) : null;
+        if ($series && in_array($scope, ['following', 'all'], true)) {
+            $day = (new \DateTimeImmutable('@' . ($ev['seriesTs'] ?? $ev['start'])))->setTimezone($this->settings->timezone());
+            if ($scope === 'all' || $series['from'] >= $day->format('Y-m-d')) {
+                $this->plan->removeSeries($series['id'], true);
+            } else {
+                // Reihe endet am Tag davor
+                $this->store->saveSeries($series['id'], ['until' => $day->modify('-1 day')->format('Y-m-d')] + $series);
+                $this->store->deleteOpenSeriesEvents($series['id'], max(time(), min($ev['start'], $day->getTimestamp())), true, true);
+            }
+            if ($this->store->event($id)) {
+                $this->store->deleteEvent($id, $this->store->oneSeries($series['id']) !== null); // angetippter Termin, auch wenn er schon vorbei ist
+            }
+            $this->sync();
+            return new JSONResponse(['ok' => true]);
         }
         if ($ev = $this->store->event($id)) {
             // Termin einer Reihe: als gelöscht merken, sonst entsteht er beim nächsten Ergänzen der Reihe neu
@@ -1476,7 +1509,7 @@ class ApiController extends Controller {
 
     /** @param int[]|null $later Schritt eines größeren Vorschlags: Termine, die noch folgen (leer = letzter Schritt) */
     #[NoAdminRequired]
-    public function propose(string $from, string $to, array $services = [], bool $keepManual = false, bool $includePublished = false, array $events = [], ?array $later = null): JSONResponse {
+    public function propose(string $from, string $to, array $services = [], bool $keepManual = false, bool $includePublished = false, array $events = [], ?array $later = null, string $order = ''): JSONResponse {
         $sids = $this->planServices($services);
         if (!$sids) {
             return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
@@ -1488,7 +1521,7 @@ class ApiController extends Controller {
         if (count($empty) === count($sids)) {
             return $this->bad('Die gewählten Dienste haben noch keine aktiven Mitglieder.');
         }
-        $res = $this->plan->propose($r[0], $r[1], $sids, $keepManual, $includePublished, $events ? array_map('intval', $events) : null, $later ?? []);
+        $res = $this->plan->propose($r[0], $r[1], $sids, $keepManual, $includePublished, $events ? array_map('intval', $events) : null, $later ?? [], in_array($order, ['turnus', 'fair'], true) ? $order : '');
         if (!empty($res['unpublished']) && $later === null) {
             $this->sync(); // wieder Entwurf → aus den Kalendern nehmen, bis neu freigegeben wird
         }

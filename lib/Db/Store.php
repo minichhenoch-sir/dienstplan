@@ -299,12 +299,12 @@ class Store {
     }
 
     public function deleteService(int $id): void {
-        foreach (['dp_members', 'dp_pairs', 'dp_teams', 'dp_event_svc', 'dp_assign', 'dp_swaps'] as $t) {
+        foreach (['dp_members', 'dp_pairs', 'dp_teams', 'dp_event_svc', 'dp_assign', 'dp_turns', 'dp_swaps'] as $t) {
             $this->deleteWhere($t, ['service_id' => $id]);
         }
         foreach ($this->series() as $s) {
             if (in_array($id, $s['services'], true)) {
-                $this->update('dp_series', $s['id'], ['services' => json_encode(array_values(array_diff($s['services'], [$id])))]);
+                $this->update('dp_series', $s['id'], ['services' => json_encode(array_values(array_diff($s['services'], [$id]))), 'week_services' => json_encode(array_values(array_diff($s['weekServices'], [$id])))]);
             }
         }
         $this->deleteWhere('dp_services', ['id' => $id]);
@@ -634,6 +634,8 @@ class Store {
             'nth' => (int)$r['nth'], 'from' => $r['valid_from'], 'until' => $r['valid_until'],
             'color' => $r['color'] ?: null,
             'services' => array_values(array_map('intval', self::json($r['services']))),
+            // Dienste mit „ganze Woche“: gleiche Person bei allen Terminen der Woche
+            'weekServices' => array_values(array_intersect(array_map('intval', self::json($r['week_services'] ?? null)), array_map('intval', self::json($r['services'])))),
             'kind' => ($r['kind'] ?? 'time') === 'week' ? 'week' : 'time',
             'special' => (int)($r['special'] ?? 0) === 1,
         ], $this->all('dp_series', [], 'weekday'));
@@ -646,6 +648,7 @@ class Store {
             'color' => $d['color'] ?? null, 'services' => json_encode(array_values($d['services'])),
             'kind' => ($d['kind'] ?? 'time') === 'week' ? 'week' : 'time',
             'special' => !empty($d['special']) ? 1 : 0,
+            'week_services' => json_encode(array_values($d['weekServices'] ?? [])),
         ];
         if ($id) {
             $this->update('dp_series', $id, $data);
@@ -751,8 +754,82 @@ class Store {
             if (!in_array($sid, $serviceIds, true)) {
                 $this->deleteWhere('dp_event_svc', ['event_id' => $eventId, 'service_id' => $sid]);
                 $this->deleteWhere('dp_assign', ['event_id' => $eventId, 'service_id' => $sid]);
+                $this->deleteWhere('dp_turns', ['event_id' => $eventId, 'service_id' => $sid]);
             }
         }
+    }
+
+    // ---- „Ganze Woche“: gleiche Person bei allen Terminen der Woche ----
+    /** @param int[] $eventIds */
+    public function setWeek(array $eventIds, int $serviceId, bool $on): void {
+        foreach (array_chunk(array_values(array_unique($eventIds)), 500) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->update('dp_event_svc')->set('week', $qb->createNamedParameter($on ? 1 : 0, IQueryBuilder::PARAM_INT))
+                ->where($qb->expr()->in('event_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))
+                ->andWhere($qb->expr()->eq('service_id', $qb->createNamedParameter($serviceId, IQueryBuilder::PARAM_INT)))->executeStatement();
+        }
+    }
+
+    /** Termine mit „ganze Woche“ im Zeitraum. @return array<int,array{sid:int,start:int}> */
+    public function weekMarks(int $from, int $to): array {
+        $qb = $this->db->getQueryBuilder();
+        $res = $qb->select('s.service_id', 'e.start_ts')->from('dp_event_svc', 's')->innerJoin('s', 'dp_events', 'e', $qb->expr()->eq('s.event_id', 'e.id'))
+            ->where($qb->expr()->eq('s.week', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->gte('e.start_ts', $qb->createNamedParameter($from, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->lt('e.start_ts', $qb->createNamedParameter($to, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('e.cancelled', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('e.removed', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)))->executeQuery();
+        $rows = $res->fetchAll();
+        $res->closeCursor();
+        return array_map(fn ($r) => ['sid' => (int)$r['service_id'], 'start' => (int)$r['start_ts']], $rows);
+    }
+
+    /** Frühere Wochen-Einträge (Mo–So ohne Uhrzeit), mit 'svc' */
+    public function weekEntries(): array {
+        $rows = array_map([$this, 'eventRow'], $this->all('dp_events', ['allweek' => 1, 'removed' => 0, 'cancelled' => 0], 'start_ts'));
+        $svc = $this->eventServices(array_column($rows, 'id'));
+        foreach ($rows as &$e) {
+            $e['svc'] = $svc[$e['id']] ?? [];
+        }
+        unset($e);
+        return $rows;
+    }
+
+    /** Offene Anfragen zu einem Platz an einen anderen Termin hängen */
+    public function moveSwaps(int $eventId, int $serviceId, int $toEvent): void {
+        foreach ([['event_id', 'service_id'], ['other_event_id', 'other_service_id']] as [$e, $s]) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->update('dp_swaps')->set($e, $qb->createNamedParameter($toEvent, IQueryBuilder::PARAM_INT))
+                ->where($qb->expr()->eq($e, $qb->createNamedParameter($eventId, IQueryBuilder::PARAM_INT)))
+                ->andWhere($qb->expr()->eq($s, $qb->createNamedParameter($serviceId, IQueryBuilder::PARAM_INT)))->executeStatement();
+        }
+    }
+
+    /** Wer weiß von seinem Dienst an diesem Termin? @return string[] */
+    public function toldPeople(int $eventId, int $serviceId): array {
+        return array_values(array_unique(array_map('strval', array_column($this->all('dp_told', ['event_id' => $eventId, 'service_id' => $serviceId, 'gone' => 0]), 'uid'))));
+    }
+
+    // ---- Feste Reihenfolge: wer war eigentlich dran? ----
+    /** @param string[] $uids */
+    public function setTurn(int $eventId, int $serviceId, array $uids): void {
+        $this->deleteWhere('dp_turns', ['event_id' => $eventId, 'service_id' => $serviceId]);
+        foreach ($uids as $u) {
+            $this->insert('dp_turns', ['event_id' => $eventId, 'service_id' => $serviceId, 'uid' => (string)$u]);
+        }
+    }
+
+    /** Zeilen: uid, service_id, event_id, start_ts (nur nicht abgesagte Termine) */
+    public function turns(int $before, int $since): array {
+        $qb = $this->db->getQueryBuilder();
+        $res = $qb->select('t.uid', 't.service_id', 't.event_id', 'e.start_ts')->from('dp_turns', 't')->innerJoin('t', 'dp_events', 'e', $qb->expr()->eq('t.event_id', 'e.id'))
+            ->where($qb->expr()->lt('e.start_ts', $qb->createNamedParameter($before, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->gte('e.start_ts', $qb->createNamedParameter($since, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('e.cancelled', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)))
+            ->orderBy('e.start_ts')->addOrderBy('t.id')->executeQuery();
+        $rows = $res->fetchAll();
+        $res->closeCursor();
+        return $rows;
     }
 
     public function setPublished(int $eventId, int $serviceId, bool $published): void {
@@ -792,7 +869,7 @@ class Store {
 
     /** @param bool $keepMark Termin einer bestehenden Reihe: als gelöscht merken, damit er nicht neu entsteht */
     public function deleteEvent(int $id, bool $keepMark = false): void {
-        foreach (['dp_assign', 'dp_event_svc', 'dp_cast', 'dp_swaps'] as $t) {
+        foreach (['dp_assign', 'dp_turns', 'dp_event_svc', 'dp_cast', 'dp_swaps'] as $t) {
             $this->deleteWhere($t, ['event_id' => $id]);
         }
         if ($keepMark) {
@@ -1096,6 +1173,9 @@ class Store {
         foreach (['dp_members', 'dp_absence', 'dp_push', 'dp_told'] as $t) {
             $this->deleteWhere($t, ['uid' => $uid]);
         }
+        // die Stelle in der festen Reihenfolge bleibt als „jemand war dran“ stehen – sonst zählte der Ersatz und die Reihenfolge verschöbe sich
+        $qb = $this->db->getQueryBuilder();
+        $qb->update('dp_turns')->set('uid', $qb->createNamedParameter(''))->where($qb->expr()->eq('uid', $qb->createNamedParameter($uid)))->executeStatement();
         $this->deleteWhere('dp_pairs', ['uid_a' => $uid]);
         $this->deleteWhere('dp_pairs', ['uid_b' => $uid]);
         $this->leaveTeams($uid);

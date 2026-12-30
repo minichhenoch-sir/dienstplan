@@ -393,25 +393,20 @@ class PageController extends Controller {
                 $wk = [];
                 for ($d = $start; $d <= $end; $d = $d->modify('+7 days')) {
                     $days = [];
-                    $weekItems = [];
                     for ($i = 0; $i < 7; $i++) {
                         $day = $d->modify("+$i days");
                         $iso = $day->format('Y-m-d');
                         $items = [];
                         foreach ($rows as $r) {
-                            if ($r['week']) {
-                                if ($i === 0 && $r['date']->format('Y-m-d') === $iso) {
-                                    $weekItems[] = $r;
-                                }
-                            } elseif ($r['date']->format('Y-m-d') === $iso) {
-                                $items[] = $r;
+                            if ($r['date']->format('Y-m-d') === $iso) {
+                                $items[] = $r; // frühere Wochen-Einträge: kein Balken, nur am Montag
                             }
                         }
                         $days[] = ['n' => (int)$day->format('j'), 'out' => $day->format('Y-m') !== $mKey || $iso < $f || $iso > $t, 'items' => $items,
                             'hol' => $feiMap[$iso] ?? null, 'fer' => $ferOf($iso)];
                     }
-                    if (array_filter($days, fn ($x) => !$x['out']) || $weekItems) {
-                        $wk[] = ['days' => $days, 'weekItems' => $weekItems];
+                    if (array_filter($days, fn ($x) => !$x['out'])) {
+                        $wk[] = ['days' => $days];
                     }
                 }
                 $calendar[] = ['title' => self::MONTHS[(int)$m->format('n')] . ' ' . $m->format('Y'), 'weeks' => $wk];

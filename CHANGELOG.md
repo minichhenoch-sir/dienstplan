@@ -1,5 +1,14 @@
 # Änderungen
 
+## 1.12.0 – 2026-12-30
+- **Feste Reihenfolge, die weitergeht:** Die Mitglieder kommen immer in derselben Reihenfolge dran (Anna, Ben, Clara, wieder Anna …), auch im nächsten Zeitraum. Kann jemand nicht, wird abgegeben, getauscht oder von Hand geändert, springt Ersatz ein und die Reihenfolge bleibt. Beim Termin steht dann, wer eigentlich dran wäre. Ersatz ist möglichst jemand, der nicht gerade erst dran war oder gleich wieder dran ist.
+- **Einstellbar beim Dienst und beim Erstellen des Plans:** „feste Reihenfolge“ oder „gleichmäßig verteilen“. Neue Dienste beginnen mit der festen Reihenfolge, vorhandene behalten ihre Einstellung. Der bisherige „feste Turnus“ ist jetzt die feste Reihenfolge.
+- **„Ganze Woche“ heißt jetzt: gleiche Person bei allen Terminen der Woche,** bei denen der Dienst gebraucht wird. Sie steht bei jedem einzelnen Termin, es gibt keinen durchgezogenen Balken mehr. Einstellbar beim einzelnen und beim regelmäßigen Termin, auch nur für einzelne Dienste.
+- **Vorhandene Wochen-Einträge ziehen beim Update um:** Person, Freigabe, Hinweis und offene Tauschanfragen kommen in die Termine dieser Woche. Braucht dort kein Termin den Dienst, wird er bei allen Terminen der Woche ergänzt. Bereits Eingeteilte werden nicht ersetzt; passt jemand nicht hinein oder hat die Woche keine Termine, bleibt der Eintrag am Montag stehen.
+- **Behoben: Ein gelöschter Dienst stand weiter als Termin im Kalender** („Kein Dienst zugeordnet“), wenn er eigene Wochen-Einträge hatte. Diese leeren Einträge verschwinden beim Update und entstehen nicht mehr neu.
+- **Fenster „Dienst bearbeiten“:** Je Platz steht alles in einer Zeile – Name, Personenzahl, Farbe, Vorrang und ×, auch am Handy.
+- **Reihen direkt am Termin löschen:** Beim Löschen eines regelmäßigen Termins stehen zur Wahl: nur dieser Termin, dieser und alle folgenden oder die ganze Reihe. Vergangene Termine bleiben.
+
 ## 1.11.0 – 2026-12-30
 - **Mehrere Dienste gleichzeitig – jetzt auch einzelne Plätze** (Mehr → Dienste): Zur Wahl stehen neben ganzen Diensten auch ihre Plätze, z. B. „Technik · Aufnahme“ + „Schlüsseldienst“ oder zwei Plätze im selben Dienst („Ton“ + „Aufnahme“). Bisher Erlaubtes bleibt erhalten.
 - **Je Paar einstellbar, wann:** „nur wenn es eng wird“ (die App nimmt bevorzugt andere) oder „möglichst immer zusammen“ (dieselbe Person macht nach Möglichkeit beides).

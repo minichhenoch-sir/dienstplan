@@ -15,6 +15,7 @@ class SyncJob extends TimedJob {
     }
 
     protected function run($argument): void {
+        $this->plan->spreadWeeks();
         $this->plan->syncCalendars();
     }
 }

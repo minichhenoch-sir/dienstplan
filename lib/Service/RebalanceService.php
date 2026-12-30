@@ -32,7 +32,7 @@ class RebalanceService {
             if (!array_key_exists($sid, $e['svc']) || $e['start'] <= $now || empty($assign[$e['id']][$sid])) {
                 continue;
             }
-            $k = $svc['period'] === 'week' ? 'w' . $this->plan->weekKey($e['start']) : 'e' . $e['id'];
+            $k = !$e['allweek'] && $this->plan->isWeek($e['start'], $sid) ? 'w' . $this->plan->weekKey($e['start']) : 'e' . $e['id'];
             $units[$k] ??= ['events' => [], 'set' => $assign[$e['id']][$sid], 'manual' => [], 'start' => $e['start']];
             $units[$k]['events'][] = $e;
             $units[$k]['manual'] += $manual[$e['id']][$sid] ?? [];
@@ -222,7 +222,7 @@ class RebalanceService {
                 $old = $orig[$k][$pos] ?? null;
                 $new = $unit['set'][$pos] ?? null;
                 if ($old !== $new) {
-                    $changes[] = ['events' => array_column($unit['events'], 'id'), 'position' => $pos, 'start' => $unit['start'], 'title' => $unit['events'][0]['title'], 'week' => $svc['period'] === 'week',
+                    $changes[] = ['events' => array_column($unit['events'], 'id'), 'position' => $pos, 'start' => $unit['start'], 'title' => $unit['events'][0]['title'], 'week' => count($unit['events']) > 1,
                         'label' => $svc['positions'][$pos - 1], 'old' => $old, 'oldName' => $name($old), 'new' => $new, 'newName' => $name($new), 'published' => !empty($unit['events'][0]['svc'][$sid])];
                 }
             }
