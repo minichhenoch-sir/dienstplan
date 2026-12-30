@@ -110,14 +110,14 @@ class Settings {
         $this->appConfig->setValueString(self::APP, 'cast_editors', json_encode(['managers' => $managers, 'leaders' => $leaders, 'people' => array_values($people)]));
     }
 
-    /** Welche Dienste darf eine Person am selben Termin zusammen übernehmen? @return array<int,array{0:int,1:int}> */
+    /** Was darf eine Person am selben Termin zusammen übernehmen? Regeln wie gespeichert, siehe Combine. */
     public function combine(): array {
         $v = json_decode($this->appConfig->getValueString(self::APP, 'combine', '[]'), true);
-        return array_values(array_map(fn ($p) => [(int)$p[0], (int)$p[1]], array_filter(is_array($v) ? $v : [], fn ($p) => is_array($p) && count($p) === 2)));
+        return is_array($v) ? array_values($v) : [];
     }
 
-    public function setCombine(array $pairs): void {
-        $this->appConfig->setValueString(self::APP, 'combine', json_encode(array_values($pairs)));
+    public function setCombine(array $rules): void {
+        $this->appConfig->setValueString(self::APP, 'combine', json_encode(array_values($rules)));
     }
 
     /**

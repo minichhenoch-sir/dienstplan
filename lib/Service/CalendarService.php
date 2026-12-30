@@ -381,24 +381,27 @@ class CalendarService {
                 $a = $assign[$ev['id']][$sid] ?? [];
                 $key = self::UID_PREFIX . $ev['id'] . '-' . $sid;
                 $posName = fn ($p) => $svc['positions'][$p - 1] ?? ('Platz ' . $p);
-                foreach ($a as $pos => $u) {
+                foreach (array_unique($a) as $u) {
                     $others = [];
                     foreach ($a as $op => $ou) {
-                        if ($op !== $pos) {
+                        if ($ou !== $u) {
                             $others[] = $name($ou) . (count(TeamService::kinds($svc)) > 1 ? ' (' . $posName($op) . ')' : '');
                         }
                     }
-                    $desc = 'Dienst: ' . $this->teams->slotLabel($sid, $pos) . ($others ? "\nMit: " . implode(', ', $others) : '')
+                    // mehrere Plätze im selben Dienst: ein Eintrag, z. B. „Technik · Ton + Aufnahme“
+                    $mine = array_keys($a, $u, true);
+                    $label = $this->teams->slotLabel($sid, $mine[0]) . implode('', array_map(fn ($p) => ' + ' . $posName($p), array_slice($mine, 1)));
+                    $desc = 'Dienst: ' . $label . ($others ? "\nMit: " . implode(', ', $others) : '')
                         . ($ev['note'] ? "\n" . $ev['note'] : '');
                     $perUser[$u][$key . '.ics'] = $this->ics($key . '-' . $u, $ev['start'], $ev['end'],
-                        $this->teams->slotLabel($sid, $pos) . ': ' . $ev['title'], $desc, $ev['allweek']);
+                        $label . ': ' . $ev['title'], $desc, $ev['allweek']);
                 }
                 if ($svc['sharedOwner'] !== '') {
                     $lines = [];
                     foreach (TeamService::kinds($svc) as $k => $slots) {
                         $lines[] = $posName($k) . ': ' . $this->slotNames($a, $slots, $name);
                     }
-                    $short = implode(' / ', array_map($name, array_values($a)));
+                    $short = implode(' / ', array_map($name, array_values(array_unique($a))));
                     $team[$sid][$key . '.ics'] = $this->ics($key, $ev['start'], $ev['end'],
                         $ev['title'] . ($short !== '' ? ' – ' . $short : ''), implode("\n", $lines) . ($ev['note'] ? "\n" . $ev['note'] : ''), $ev['allweek']);
                 }

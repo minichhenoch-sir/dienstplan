@@ -88,6 +88,9 @@ return [
         ['name' => 'api#holidays', 'url' => '/api/holidays', 'verb' => 'GET'],
         ['name' => 'api#saveHolidays', 'url' => '/api/holidays', 'verb' => 'POST'],
         ['name' => 'api#refreshHolidays', 'url' => '/api/holidays/refresh', 'verb' => 'POST'],
+        ['name' => 'transfer#export', 'url' => '/api/transfer', 'verb' => 'GET'],
+        ['name' => 'transfer#preview', 'url' => '/api/transfer/preview', 'verb' => 'POST'],
+        ['name' => 'transfer#import', 'url' => '/api/transfer', 'verb' => 'POST'],
         ['name' => 'api#stats', 'url' => '/api/stats', 'verb' => 'GET'],
     ],
 ];

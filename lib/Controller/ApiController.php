@@ -9,6 +9,7 @@ use OCA\Dienstplan\Service\AccessService;
 use OCA\Dienstplan\Service\CalendarService;
 use OCA\Dienstplan\Service\CastService;
 use OCA\Dienstplan\Service\ChangeService;
+use OCA\Dienstplan\Service\Combine;
 use OCA\Dienstplan\Service\HolidayService;
 use OCA\Dienstplan\Service\NotifyService;
 use OCA\Dienstplan\Service\PlanService;
@@ -189,7 +190,7 @@ class ApiController extends Controller {
         if ($lead) {
             $data['castEditors'] = $this->settings->castEditors();
             $data['castPrint'] = (object)$this->settings->castPrint();
-            $data['combine'] = array_map(fn ($k) => array_map('intval', explode('|', $k)), array_keys($this->teams->combinations()));
+            $data['combine'] = $this->teams->combine()->rules();
             foreach ($data['castEditors']['people'] as $u) {
                 $data['people'][$u] ??= $this->settings->displayName($u);
             }
@@ -429,6 +430,8 @@ class ApiController extends Controller {
                 $seen[$f] = true;
             }
             unset($f);
+            $kinds = Store::kinds($d['positions']);
+            $this->settings->setCombine(Combine::remap($this->settings->combine(), $id, $old['kind'], $kinds, $from));
             if ($from !== range(1, $was)) {
                 $this->store->remapPositions($id, $was, $from, Store::kinds($d['positions']));
             }
@@ -1250,21 +1253,14 @@ class ApiController extends Controller {
         return new JSONResponse(['ok' => true]);
     }
 
-    /** Welche Dienste darf eine Person am selben Termin zusammen übernehmen? – Gesamtverantwortliche. @param array $pairs [[1, 2], …] */
+    /** Was darf eine Person am selben Termin zusammen übernehmen? – Gesamtverantwortliche. @param array $rules [{a: [Dienst, Platz], b: [Dienst, Platz], mode}], Platz 0 = ganzer Dienst */
     #[NoAdminRequired]
-    public function saveCombine(array $pairs = []): JSONResponse {
+    public function saveCombine(array $rules = []): JSONResponse {
         if (!$this->lead()) {
             return $this->forbidden('Nur Gesamtverantwortliche.');
         }
-        $out = [];
-        foreach ($pairs as $p) {
-            $a = (int)($p[0] ?? 0);
-            $b = (int)($p[1] ?? 0);
-            if ($a !== $b && $this->teams->service($a) && $this->teams->service($b)) {
-                $out[min($a, $b) . '|' . max($a, $b)] = [min($a, $b), max($a, $b)];
-            }
-        }
-        $this->settings->setCombine(array_values($out));
+        $this->settings->setCombine((new Combine(array_slice($rules, 0, 200), $this->teams->services()))->rules());
+        $this->teams->reset();
         return new JSONResponse(['ok' => true]);
     }
 

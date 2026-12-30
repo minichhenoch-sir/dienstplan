@@ -5,11 +5,14 @@ namespace OCA\Dienstplan\Service;
 
 /** Gemeinsamer Stand aller Dienste während einer Planung (Überschneidungen, Mindestabstand). */
 class PlanContext {
-    /** @param array<string,bool> $combine Dienste, die eine Person am selben Termin zusammen übernehmen darf („1|2“, kleinere Nummer zuerst) */
-    public function __construct(private array $combine = []) {
+    public readonly Combine $combine;
+
+    /** @param ?Combine $combine was eine Person am selben Termin zusammen übernehmen darf */
+    public function __construct(?Combine $combine = null) {
+        $this->combine = $combine ?? new Combine();
     }
 
-    /** @var array<int,array{start:int,end:int,uids:string[]}> belegte Zeiten (alle Dienste) */
+    /** @var array<int,array{start:int,end:int,slots:array<int,string>,week:bool,event:int,sid:int}> belegte Zeiten (alle Dienste) */
     public array $busy = [];
     /** @var array<string,int[]> uid => Dienstbeginne in allen Diensten */
     public array $starts = [];
@@ -35,34 +38,47 @@ class PlanContext {
         return false;
     }
 
-    /** @param bool $week Wochen-Eintrag (Mo–So ohne Uhrzeit) – überschneidet sich nie mit Terminen */
-    public function addBusy(int $start, int $end, array $uids, bool $week = false, int $event = 0, int $sid = 0): void {
-        if ($uids) {
-            $this->busy[] = ['start' => $start, 'end' => $end, 'uids' => array_values($uids), 'week' => $week, 'event' => $event, 'sid' => $sid];
+    /**
+     * @param array<int,string> $slots Platz => uid
+     * @param bool $week Wochen-Eintrag (Mo–So ohne Uhrzeit) – überschneidet sich nie mit Terminen
+     */
+    public function addBusy(int $start, int $end, array $slots, bool $week = false, int $event = 0, int $sid = 0): void {
+        if ($slots) {
+            $this->busy[] = ['start' => $start, 'end' => $end, 'slots' => $slots, 'week' => $week, 'event' => $event, 'sid' => $sid];
         }
     }
 
-    private function together(array $o, int $event, int $sid): bool {
-        return $event && $o['event'] === $event && isset($this->combine[min($o['sid'], $sid) . '|' . max($o['sid'], $sid)]);
-    }
-
-    /** Hat die Person an diesem Termin schon einen anderen Dienst (der sich mit diesem verträgt)? */
-    public function servesAt(string $uid, int $event): bool {
-        foreach ($this->combine ? $this->busy : [] as $o) {
-            if ($o['event'] === $event && in_array($uid, $o['uids'], true)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    public function overlaps(string $uid, int $start, int $end, bool $week = false, int $event = 0, int $sid = 0): bool {
-        foreach ($this->busy as $o) {
-            if ($week || !empty($o['week'])) {
+    /** Hat die Person an diesem Termin schon einen anderen Platz, der sich mit diesem verträgt? '' | 'need' | 'together' */
+    public function servesAt(string $uid, int $event, int $sid, int $pos): string {
+        $out = '';
+        foreach ($this->combine->isEmpty() ? [] : $this->busy as $o) {
+            if ($o['event'] !== $event) {
                 continue;
             }
-            if ($o['start'] < $end && $o['end'] > $start && in_array($uid, $o['uids'], true) && !$this->together($o, $event, $sid)) {
-                return true;
+            foreach (array_keys($o['slots'], $uid, true) as $p) {
+                $m = $this->combine->mode($o['sid'], $p, $sid, $pos);
+                if ($m === 'together') {
+                    return $m;
+                }
+                $out = $m ?: $out;
+            }
+        }
+        return $out;
+    }
+
+    /** @param ?int $pos Platz, um den es geht: erlaubte Kombinationen am selben Termin zählen dann nicht (null = jede Überschneidung zählt) */
+    public function overlaps(string $uid, int $start, int $end, bool $week = false, int $event = 0, int $sid = 0, ?int $pos = null): bool {
+        if ($week) {
+            return false;
+        }
+        foreach ($this->busy as $o) {
+            if (!empty($o['week']) || $o['start'] >= $end || $o['end'] <= $start) {
+                continue;
+            }
+            foreach (array_keys($o['slots'], $uid, true) as $p) {
+                if ($pos === null || !$event || $o['event'] !== $event || $this->combine->mode($o['sid'], $p, $sid, $pos) === '') {
+                    return true;
+                }
             }
         }
         return false;

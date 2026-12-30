@@ -11,6 +11,7 @@ use OCA\Dienstplan\Db\Store;
  */
 class TeamService {
     private ?array $servicesCache = null;
+    private ?Combine $combineCache = null;
     private array $membersCache = [];
 
     public function __construct(private Store $store, private Settings $settings) {
@@ -18,6 +19,7 @@ class TeamService {
 
     public function reset(): void {
         $this->servicesCache = null;
+        $this->combineCache = null;
         $this->membersCache = [];
         $this->settings->resetPersons();
     }
@@ -168,19 +170,9 @@ class TeamService {
         return sprintf('#%02x%02x%02x', (int)round(($r1 + $m) * 255), (int)round(($g1 + $m) * 255), (int)round(($b1 + $m) * 255));
     }
 
-    /** Dienste, die eine Person am selben Termin zusammen übernehmen darf: „1|2“ => true */
-    public function combinations(): array {
-        $out = [];
-        foreach ($this->settings->combine() as [$a, $b]) {
-            if ($a !== $b && $this->service($a) && $this->service($b)) {
-                $out[min($a, $b) . '|' . max($a, $b)] = true;
-            }
-        }
-        return $out;
-    }
-
-    public function canCombine(int $a, int $b): bool {
-        return isset($this->combinations()[min($a, $b) . '|' . max($a, $b)]);
+    /** Was eine Person am selben Termin zusammen übernehmen darf (ganze Dienste oder einzelne Plätze) */
+    public function combine(): Combine {
+        return $this->combineCache ??= new Combine($this->settings->combine(), $this->services());
     }
 
     public function activeMembers(int $serviceId): array {

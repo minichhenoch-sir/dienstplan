@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.11.0 – 2026-12-30
+- **Mehrere Dienste gleichzeitig – jetzt auch einzelne Plätze** (Mehr → Dienste): Zur Wahl stehen neben ganzen Diensten auch ihre Plätze, z. B. „Technik · Aufnahme“ + „Schlüsseldienst“ oder zwei Plätze im selben Dienst („Ton“ + „Aufnahme“). Bisher Erlaubtes bleibt erhalten.
+- **Je Paar einstellbar, wann:** „nur wenn es eng wird“ (die App nimmt bevorzugt andere) oder „möglichst immer zusammen“ (dieselbe Person macht nach Möglichkeit beides).
+- **Umzug auf eine andere Nextcloud** (Mehr → Einstellungen, nur für Nextcloud-Admins): „Alles exportieren“ schreibt den ganzen Dienstplan in eine Datei, „Datei einlesen“ übernimmt sie auf der anderen Nextcloud. Konten werden dort zugeordnet; wer keines hat, kommt als Person ohne Konto mit. Fehlende Gruppen werden durch ihre Mitglieder ersetzt. Die App zählt nach, ob alles angekommen ist, und ändert sonst nichts.
+- Wer an einem Termin zwei Plätze im selben Dienst hat, bekommt dafür einen Eintrag im eigenen Kalender.
+
 ## 1.10.2 – 2026-12-29
 - **Behoben: Wochendienst landete nicht in den vorhandenen Terminen.** Wird ein Dienst im Zeitraum bei keinem Termin gebraucht, legte der Knopf in der Übersicht nur eigene Wochen-Einträge (Mo–So) an. Jetzt heißt er „In vorhandene Termine einteilen …“: Regelmäßige und einzelne Termine auswählen, der Dienst wird dort aufgenommen und gleich eingeteilt, bei Wochendiensten mit derselben Besetzung für die ganze Woche. Eigene Wochen-Einträge gibt es weiterhin über einen zweiten Knopf.
 - Steht ein Dienst schon in eigenen Wochen-Einträgen, bietet die Übersicht den Umzug in die vorhandenen Termine an und entfernt die Wochen-Einträge dabei auf Wunsch (freigegebene bleiben stehen).

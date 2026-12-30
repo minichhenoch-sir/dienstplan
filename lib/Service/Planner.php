@@ -229,7 +229,7 @@ class Planner {
     /** Darf die Person auf diesen Platz? (keine Angabe = alle Plätze) */
     public function allowedAt(string $uid, int $pos): bool {
         $list = array_values(array_filter($this->people[$uid]['allowed'] ?? ($this->people[$uid]['positions'] ?? []), fn ($p) => $p >= 1 && $p <= $this->n));
-        return !$list || in_array($pos, $list, true);
+        return (!$list || in_array($pos, $list, true)) && !isset($this->blocked[$uid][$this->kind[$pos] ?? $pos]);
     }
 
     /** Kalenderwoche (ISO) in der Zeitzone der App – ein Wochen-Eintrag beginnt Montag 0 Uhr Ortszeit */
@@ -278,7 +278,7 @@ class Planner {
             $this->remember($this->occKey((int)$r['event_id'], (int)$r['start_ts']), (int)$r['start_ts'], (int)$r['position'], (string)$r['uid']);
         }
         foreach ($byEvent as $uids) {
-            $this->countPairs($uids);
+            $this->countPairs(array_unique($uids));
         }
     }
 
@@ -340,7 +340,7 @@ class Planner {
                 $why = 'darf diesen Platz nicht übernehmen';
             } else {
                 foreach ($group as $g) {
-                    if (!$this->canWork($u, $g)) {
+                    if (!$this->canWork($u, $g, $rule['to'])) {
                         $why = $this->availability->blockingFor($u, $g) ? 'kann an diesem Termin nicht' : 'hat zur selben Zeit einen anderen Dienst';
                         break;
                     }
@@ -370,21 +370,16 @@ class Planner {
             }));
         };
         $avail = $mkAvail();
-        $this->doubled = [];
-        foreach ($avail as $u) {
-            foreach ($group as $g) {
-                if ($this->ctx->servesAt($u, (int)$g['id'])) {
-                    $this->doubled[$u] = true;
-                }
-            }
-        }
+        $this->markDoubles($avail, $group);
         $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
         // viele Plätze oder feste Gruppen: Suche mit begrenzter Breite statt alle Möglichkeiten durchzuprobieren
         $wide = $this->n > 2 || $this->teams;
         $best = [];
         $bestKey = [0, 0.0];
         $cur = [];
-        $search = function (int $pos, float $score) use (&$search, &$best, &$bestKey, &$cur, &$avail, $ev, &$fixed): void {
+        $free = [];
+        $set = [];
+        $search = function (int $pos, float $score) use (&$search, &$best, &$bestKey, &$cur, &$free, $ev, &$set): void {
             if ($pos > $this->n) {
                 $filled = count($cur);
                 if ($filled === 0 || $this->ruleViolations($cur)) {
@@ -403,13 +398,13 @@ class Planner {
                 }
                 return;
             }
-            if (isset($fixed[$pos])) {
-                $cur[$pos] = $fixed[$pos];
+            if (isset($set[$pos])) {
+                $cur[$pos] = $set[$pos];
                 $search($pos + 1, $score);
                 unset($cur[$pos]);
                 return;
             }
-            foreach ($avail as $u) {
+            foreach (isset($this->skip[$pos]) ? [] : $free as $u) {
                 if (in_array($u, $cur, true) || !$this->allowedAt($u, $pos)) {
                     continue;
                 }
@@ -425,11 +420,52 @@ class Planner {
             // Platz leer lassen (nur als Notlösung – volle Besetzungen gewinnen immer)
             $search($pos + 1, $score);
         };
-        if ($wide) {
-            $best = $this->solve($avail, $fixed, $ev['start']);
-        } else {
+        $fill = function (array $with) use (&$search, &$best, &$bestKey, &$free, &$set, &$avail, $wide, $ev): array {
+            $set = $with;
+            $free = array_values(array_filter($avail, fn ($u) => !in_array($u, $with, true)));
+            if ($wide) {
+                return $this->solve($free, $set, $ev['start']);
+            }
+            $best = [];
+            $bestKey = [0, 0.0];
             $search(1, 0.0);
-        }
+            return $best;
+        };
+        // $follow: Plätze, die zuerst offen bleiben und dann an schon Eingeteilte mitgegeben werden
+        $attempt = function (array $follow) use ($fill, &$fixed, $group, $ev): array {
+            $this->skip = $follow;
+            $got = [];
+            if ($follow) {
+                $got = $fill($fixed);
+                $this->skip = [];
+                $got = $this->addDoubles($got, array_keys($follow), $group, $ev['start'], true);
+            }
+            if (count($got) < $this->n) {
+                $all = $fill($got ?: $fixed);
+                $got = count($all) > count($got) ? $all : $got;
+            }
+            // was offen bleibt: darf es jemand mit übernehmen, der schon da ist?
+            return count($got) < $this->n ? $this->addDoubles($got, range(1, $this->n), $group, $ev['start'], false) : $got;
+        };
+        $run = function () use ($attempt, $fill, &$fixed, $group, $ev): array {
+            $follow = $this->followers($fixed, false);
+            $got = $attempt($follow);
+            if (count($got) < $this->n && !$this->ctx->combine->isEmpty()) {
+                // noch etwas offen: andere Reihenfolgen versuchen, die beste Besetzung zählt
+                if ($follow) {
+                    $alt = $attempt([]);
+                    $got = count($alt) > count($got) ? $alt : $got;
+                }
+                if (count($got) < $this->n && ($this->skip = $this->followers($fixed, true))) {
+                    $alt = $fill($fixed);
+                    $this->skip = [];
+                    $alt = $this->addDoubles($alt, range(1, $this->n), $group, $ev['start'], false);
+                    $got = count($alt) > count($got) ? $alt : $got;
+                }
+            }
+            return $got;
+        };
+        $best = $run();
         if ($forced && !$best) {
             // Aufrücken passt nicht zu den festen Regeln (z. B. Paar, Neuling) → ohne Aufrücken planen
             foreach (array_keys($forced) as $p) {
@@ -437,14 +473,10 @@ class Planner {
             }
             $warnings[] = 'Aufrücken nicht möglich: verletzt eine feste Regel.';
             $forced = [];
+            $this->blocked = [];
             $avail = $mkAvail();
-            $best = [];
-            $bestKey = [0, 0.0];
-            if ($wide) {
-                $best = $this->solve($avail, $fixed, $ev['start']);
-            } else {
-                $search(1, 0.0);
-            }
+            $this->markDoubles($avail, $group);
+            $best = $run();
         }
         if (count($best) < $this->n) {
             $warnings[] = 'Keine vollständige Besetzung möglich, die alle Regeln erfüllt.';
@@ -463,11 +495,95 @@ class Planner {
         }
         $this->groupStarts = [];
         $this->weekEntry = false;
-        $this->countPairs(array_values($best));
+        $this->blocked = [];
+        $this->doubled = [];
+        $this->countPairs(array_values(array_unique($best)));
         foreach ($group as $g) {
-            $this->ctx->addBusy($g['start'], $g['end'], array_values($best), !empty($g['allweek']), (int)$g['id'], (int)($this->service['id'] ?? 0));
+            $this->ctx->addBusy($g['start'], $g['end'], $best, !empty($g['allweek']), (int)$g['id'], (int)($this->service['id'] ?? 0));
         }
         return ['assign' => $best, 'warnings' => $warnings];
+    }
+
+    /** @var array<int,bool> Plätze, die bei der Suche vorerst offen bleiben */
+    private array $skip = [];
+    /** @var array<string,array<int,bool>> uid => Aufgaben, die nicht zu einem anderen Dienst der Person am selben Termin passen */
+    private array $blocked = [];
+
+    /** Wer am Termin schon einen anderen Dienst hat: Welche Plätze gehen trotzdem, welche sind sogar erwünscht? */
+    private function markDoubles(array $uids, array $group): void {
+        $this->doubled = [];
+        $this->blocked = [];
+        if ($this->ctx->combine->isEmpty()) {
+            return;
+        }
+        $sid = (int)($this->service['id'] ?? 0);
+        foreach ($uids as $u) {
+            foreach ($group as $g) {
+                $week = !empty($g['allweek']);
+                $busy = $this->ctx->overlaps($u, $g['start'], $g['end'], $week, (int)$g['id'], $sid);
+                foreach ($this->kinds as $k) {
+                    if ($busy && $this->ctx->overlaps($u, $g['start'], $g['end'], $week, (int)$g['id'], $sid, $k)) {
+                        $this->blocked[$u][$k] = true;
+                    }
+                    if ($m = $this->ctx->servesAt($u, (int)$g['id'], $sid, $k)) {
+                        $this->doubled[$u][$k] = ($this->doubled[$u][$k] ?? '') === 'together' ? 'together' : $m;
+                    }
+                }
+            }
+        }
+    }
+
+    /** Plätze, die nach Möglichkeit jemand vom Partner-Platz mit übernimmt („möglichst zusammen“ oder ($all) auch nur erlaubt). @return array<int,bool> */
+    private function followers(array $fixed, bool $all): array {
+        $out = [];
+        $lead = [];
+        foreach ($this->ctx->combine->within((int)($this->service['id'] ?? 0), $all) as [$a, $b]) {
+            if (isset($out[$b]) || isset($lead[$b])) {
+                [$a, $b] = [$b, $a];
+            }
+            if (isset($out[$a]) || isset($out[$b]) || isset($lead[$b])) {
+                continue;
+            }
+            $lead[$a] = true;
+            $out[$b] = true;
+        }
+        $slots = [];
+        foreach ($this->kind as $p => $k) {
+            if (isset($out[$k]) && !isset($fixed[$p])) {
+                $slots[$p] = true;
+            }
+        }
+        return $slots;
+    }
+
+    /** Offene Plätze an Personen geben, die an diesem Termin im selben Dienst schon eingeteilt sind – soweit erlaubt. */
+    private function addDoubles(array $set, array $slots, array $group, int $start, bool $together): array {
+        $sid = (int)($this->service['id'] ?? 0);
+        usort($slots, fn ($a, $b) => [-$this->posWeight[$a], $a] <=> [-$this->posWeight[$b], $b]);
+        foreach ($this->ctx->combine->isEmpty() ? [] : $slots as $p) {
+            if (isset($set[$p])) {
+                continue;
+            }
+            $best = null;
+            foreach (array_unique($set) as $u) {
+                if (!isset($this->people[$u]) || !$this->allowedAt($u, $p)) {
+                    continue;
+                }
+                $modes = array_map(fn ($q) => $this->ctx->combine->mode($sid, $q, $sid, $p), array_keys($set, $u, true));
+                if (in_array('', $modes, true) || ($together && !in_array('together', $modes, true))
+                    || array_filter($group, fn ($g) => !$this->canWork($u, $g, $p))) {
+                    continue;
+                }
+                $key = [in_array('together', $modes, true) ? 0 : 1, $this->score($u, $this->kind[$p], $start), $u];
+                if (!$best || $key < $best) {
+                    $best = $key;
+                }
+            }
+            if ($best) {
+                $set[$p] = $best[2];
+            }
+        }
+        return $set;
     }
 
     /** Fester Rhythmus: Ist die Person dran? Bei festen Gruppen entscheidet die Mehrheit – sonst fiele nach jedem Ersatz jemand heraus. */
@@ -487,14 +603,15 @@ class Planner {
      */
     private function solve(array $avail, array $fixed, int $start): array {
         $best = $this->beam($avail, $fixed, $start);
-        if ($this->required && (!$best || count($best) < $this->n)) {
+        $want = $this->n - count(array_diff_key($this->skip, $fixed));
+        if ($this->required && (!$best || count($best) < $want)) {
             // Personen mit fester Paar-Regel können gute Teil-Besetzungen blockieren → auch ohne sie versuchen
             $alt = $this->beam(array_values(array_filter($avail, fn ($u) => empty($this->required[$u]))), $fixed, $start);
             if (count($alt) > count($best)) {
                 $best = $alt;
             }
         }
-        return count($best) < $this->n ? $this->fillOpen($best ?: $fixed, $avail, $fixed, $start) : $best;
+        return count($best) < $want ? $this->fillOpen($best ?: $fixed, $avail, $fixed, $start) : $best;
     }
 
     /**
@@ -542,7 +659,7 @@ class Planner {
         };
         do {
             $before = count($set);
-            $open = array_values(array_filter(range(1, $this->n), fn ($p) => !isset($set[$p])));
+            $open = array_values(array_filter(range(1, $this->n), fn ($p) => !isset($set[$p]) && !isset($this->skip[$p])));
             usort($open, fn ($a, $b) => [-$this->posWeight[$a], $a] <=> [-$this->posWeight[$b], $b]);
             foreach ($open as $p) {
                 $seen = [];
@@ -553,7 +670,7 @@ class Planner {
     }
 
     private function beam(array $avail, array $fixed, int $start): array {
-        $free = array_values(array_filter(range(1, $this->n), fn ($p) => !isset($fixed[$p])));
+        $free = array_values(array_filter(range(1, $this->n), fn ($p) => !isset($fixed[$p]) && !isset($this->skip[$p])));
         $isAvail = array_flip($avail);
         // Bewertung je Person und Aufgabe; Durchschnitt, um verschieden weit besetzte Zwischenstände zu vergleichen
         $sc = [];
@@ -804,7 +921,7 @@ class Planner {
 
     /** @var array<string,float> */
     private array $credit = [];
-    /** @var array<string,bool> wer am geplanten Termin schon einen anderen Dienst hat */
+    /** @var array<string,array<int,string>> uid => Aufgabe => 'need'/'together': hat am geplanten Termin schon einen anderen Dienst, der dazu passt */
     private array $doubled = [];
 
     /**
@@ -829,14 +946,25 @@ class Planner {
         return $this->credit[$uid] = max(0.0, $mean - $n($uid));
     }
 
-    public function canWork(string $uid, array $ev): bool {
+    /** @param ?int $pos für diesen Platz; ohne Angabe: für irgendeinen Platz des Dienstes */
+    public function canWork(string $uid, array $ev, ?int $pos = null): bool {
         if (!isset($this->people[$uid])) {
             return false;
         }
         if (!$this->inWindow($uid, $ev) || $this->availability->blockingFor($uid, $ev)) {
             return false;
         }
-        return !$this->ctx->overlaps($uid, $ev['start'], $ev['end'], !empty($ev['allweek']), (int)($ev['id'] ?? 0), (int)($this->service['id'] ?? 0));
+        $hit = fn (?int $p): bool => $this->ctx->overlaps($uid, $ev['start'], $ev['end'], !empty($ev['allweek']), (int)($ev['id'] ?? 0), (int)($this->service['id'] ?? 0), $p);
+        if (!$hit(null)) {
+            return true;
+        }
+        // hat zur selben Zeit schon einen Dienst: geht nur, wenn sich beides verträgt
+        foreach ($this->ctx->combine->isEmpty() ? [] : ($pos === null ? $this->kinds : [$pos]) as $p) {
+            if (!$hit($p)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -846,13 +974,21 @@ class Planner {
      */
     public function ruleViolations(array $set, ?callable $name = null): array {
         $name ??= fn ($u) => $u;
-        $set = array_values(array_filter($set, fn ($u) => $u !== null && $u !== ''));
+        $set = array_filter($set, fn ($u) => $u !== null && $u !== '');
         if (!$set) {
             return [];
         }
         if (count($set) !== count(array_unique($set))) {
-            return ['Dieselbe Person ist auf mehreren Plätzen.'];
+            $sid = (int)($this->service['id'] ?? 0);
+            foreach ($set as $p => $u) {
+                foreach ($set as $q => $o) {
+                    if ($p < $q && $u === $o && $this->ctx->combine->mode($sid, $p, $sid, $q) === '') {
+                        return ['Dieselbe Person ist auf mehreren Plätzen.'];
+                    }
+                }
+            }
         }
+        $set = array_values(array_unique($set));
         $v = [];
         if ($this->service['newbieRule'] && !array_filter($set, fn ($u) => $this->people[$u]['experienced'] ?? false)) {
             $v[] = count($set) === 1 ? 'Neuling allein eingeteilt (Neuling nie allein).' : 'Keine erfahrene Person dabei (Neuling nie allein).';
@@ -889,8 +1025,9 @@ class Planner {
             // „alle N Wochen“: zu früh deutlich schlechter, genau passend bzw. überfällig bevorzugt
             $s += $o < 0 ? 60.0 * -$o : -30.0 - 5.0 * min($o, 10);
         }
-        if (isset($this->doubled[$uid])) {
-            $s += 150; // hat an diesem Termin schon einen anderen Dienst: erst die anderen fragen
+        if ($m = $this->doubled[$uid][$this->kind[$pos] ?? $pos] ?? '') {
+            // hat an diesem Termin schon einen anderen Dienst: erst die anderen fragen – oder gerade diese Person nehmen
+            $s += $m === 'together' ? -50000 : 150;
         }
         $close = false;
         foreach ($this->weekEntry ? [] : ($this->groupStarts ?: [$start]) as $gs) {
@@ -930,14 +1067,20 @@ class Planner {
         $group = $group ?: [$ev];
         $gStart = min(array_column($group, 'start'));
         $this->cursor = $this->rhythm === 'turnus' ? $this->turnCursor($gStart) : 0;
+        $this->markDoubles(array_map('strval', array_keys($this->people)), $group);
+        $this->blocked = []; // wird unten je Person geprüft und begründet
         foreach (array_map('strval', array_keys($this->people)) as $u) {
-            if (in_array($u, $current, true) && ($current[$pos] ?? null) !== $u) {
-                continue;
+            $also = array_keys(array_diff_key($current, [$pos => 1]), $u, true);
+            $sid = (int)($this->service['id'] ?? 0);
+            foreach ($also as $q) {
+                if ($this->ctx->combine->mode($sid, $q, $sid, $pos) === '') {
+                    continue 2; // hat schon einen Platz, der sich mit diesem nicht verträgt
+                }
             }
             $ok = true;
             $why = null;
             foreach ($group as $g) {
-                if (!$this->canWork($u, $g)) {
+                if (!$this->canWork($u, $g, $pos)) {
                     $ok = false;
                     $b = $this->availability->blockingFor($u, $g);
                     $why = !$this->inWindow($u, $g) ? 'an diesem Tag nicht (mehr) dabei' : ($b ? ($b['cast'] ?? (!empty($b['calendar']) ? 'Kalender belegt' : 'abgemeldet')) : 'anderer Dienst zur selben Zeit');
@@ -956,7 +1099,7 @@ class Planner {
             if (!$this->rhythmAllows($u, $gStart)) {
                 $viol[] = $name($u) . ' ist laut festem Rhythmus (alle ' . $this->rhythmWeeks($u) . ' Wochen) jetzt nicht dran.';
             }
-            $out[] = ['uid' => $u, 'available' => $ok, 'reason' => $why, 'violations' => $viol, 'count' => $this->count[$u],
+            $out[] = ['uid' => $u, 'available' => $ok, 'reason' => $why, 'violations' => $viol, 'count' => $this->count[$u], 'also' => $also,
                 // Rest einer festen Gruppe zuerst anbieten
                 'score' => (isset($this->teamOf[$u]) && array_intersect($this->teams[$this->teamOf[$u]]['uids'], array_diff($current, [$u])) ? -2000 : 0) + ($ok ? 0 : 10000) + ($viol ? 5000 : 0) + $this->score($u, $pos, $ev['start'])];
         }

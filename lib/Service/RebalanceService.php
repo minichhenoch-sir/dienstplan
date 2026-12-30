@@ -43,23 +43,23 @@ class RebalanceService {
         $starts = array_column($units, 'start');
         $people = $this->teams->activeMembers($sid);
         $avail = $this->plan->availability(array_map('strval', array_keys($people)), min($starts), max(array_map(fn ($u) => max(array_column($u['events'], 'end')), $units)));
-        $rules = new Planner($svc, $people, $this->store->pairs($sid), $avail, new PlanContext(), $tz, $this->store->teams($sid));
+        $rules = new Planner($svc, $people, $this->store->pairs($sid), $avail, new PlanContext($this->teams->combine()), $tz, $this->store->teams($sid));
         // belegte Zeiten aller Personen, über alle Dienste
         $busy = [];
         foreach ($events as $e) {
             foreach ($assign[$e['id']] ?? [] as $s => $a) {
-                foreach ($a as $u) {
-                    $busy[$u][] = ['id' => $e['id'], 'sid' => $s, 'start' => $e['start'], 'end' => $e['end'], 'week' => $e['allweek']];
+                foreach ($a as $p => $u) {
+                    $busy[$u][] = ['id' => $e['id'], 'sid' => $s, 'pos' => $p, 'start' => $e['start'], 'end' => $e['end'], 'week' => $e['allweek']];
                 }
             }
         }
-        $drop = function (string $u, array $unit) use (&$busy, $sid): void {
+        $drop = function (string $u, array $unit, int $pos) use (&$busy, $sid): void {
             $ids = array_column($unit['events'], 'id');
-            $busy[$u] = array_values(array_filter($busy[$u] ?? [], fn ($b) => $b['sid'] !== $sid || !in_array($b['id'], $ids, true)));
+            $busy[$u] = array_values(array_filter($busy[$u] ?? [], fn ($b) => $b['sid'] !== $sid || $b['pos'] !== $pos || !in_array($b['id'], $ids, true)));
         };
-        $take = function (string $u, array $unit) use (&$busy, $sid): void {
+        $take = function (string $u, array $unit, int $pos) use (&$busy, $sid): void {
             foreach ($unit['events'] as $e) {
-                $busy[$u][] = ['id' => $e['id'], 'sid' => $sid, 'start' => $e['start'], 'end' => $e['end'], 'week' => $e['allweek']];
+                $busy[$u][] = ['id' => $e['id'], 'sid' => $sid, 'pos' => $pos, 'start' => $e['start'], 'end' => $e['end'], 'week' => $e['allweek']];
             }
         };
         /** Tage bis zum nächsten anderen Dienst der Person (null = geht nicht) */
@@ -68,11 +68,7 @@ class RebalanceService {
                 return null;
             }
             $set = $unit['set'];
-            unset($set[$pos]);
-            if (in_array($u, $set, true)) {
-                return null;
-            }
-            $set[$pos] = $u;
+            $set[$pos] = $u; // zweimal dieselbe Person nur, wenn erlaubt (prüft ruleViolations)
             if ($rules->ruleViolations($set)) {
                 return null;
             }
@@ -85,7 +81,7 @@ class RebalanceService {
                 }
                 foreach ($busy[$u] ?? [] as $b) {
                     if ($b['week'] === $e['allweek'] && $b['start'] < $e['end'] && $b['end'] > $e['start']
-                        && !($b['id'] === $e['id'] && $this->teams->canCombine($b['sid'], $sid))) {
+                        && !($b['id'] === $e['id'] && $this->teams->combine()->mode($b['sid'], $b['pos'], $sid, $pos) !== '')) {
                         return null;
                     }
                     if (in_array($b['id'], $same, true)) {
@@ -130,32 +126,39 @@ class RebalanceService {
             $share[$u] = max(1, count(array_filter($units, fn ($x) => $rules->inWindow($u, $x['events'][0])))) / count($units);
         }
         foreach ($units as $k => $unit) {
-            foreach (array_keys($unit['set'], $uid, true) as $pos) {
-                if (isset($people[$uid]) && !array_filter($unit['events'], fn ($e) => !$rules->inWindow($uid, $e))) {
-                    continue;
+            if (isset($people[$uid]) && !array_filter($unit['events'], fn ($e) => !$rules->inWindow($uid, $e))) {
+                continue;
+            }
+            // erst alle Plätze der Person frei machen (sie kann mehrere haben), dann neu besetzen
+            $gone = array_keys($unit['set'], $uid, true);
+            foreach ($gone as $pos) {
+                unset($units[$k]['set'][$pos]);
+                $drop($uid, $units[$k], $pos);
+                if (isset($count[$uid])) {
+                    $count[$uid]--;
                 }
+            }
+            foreach ($gone as $pos) {
                 $best = null;
                 foreach (array_map('strval', array_keys($people)) as $u) {
                     if ($u === $uid || ($g = $gap($u, $units[$k], $pos)) === null) {
                         continue;
                     }
-                    // zuerst mit genug Abstand, dann wer am seltensten dran ist, feste Gruppen zuletzt
-                    $key = [$g < 0 ? 1 : 0, $rules->inTeam($u) ? 1 : 0, $count[$u] / $share[$u], -$g, $u];
+                    $twice = 0;
+                    foreach (array_keys($units[$k]['set'], $u, true) as $q) {
+                        $twice = $this->teams->combine()->mode($sid, $q, $sid, $pos) === 'together' ? -1 : 1;
+                    }
+                    // zuerst wer an dem Termin noch frei ist und mit genug Abstand, dann wer am seltensten dran ist, feste Gruppen zuletzt
+                    $key = [$twice, $g < 0 ? 1 : 0, $rules->inTeam($u) ? 1 : 0, $count[$u] / $share[$u], -$g, $u];
                     if (!$best || $key < $best) {
                         $best = $key;
                     }
                 }
-                $drop($uid, $units[$k]);
-                if (isset($count[$uid])) {
-                    $count[$uid]--;
-                }
                 if ($best) {
                     $new = end($best);
                     $units[$k]['set'][$pos] = $new;
-                    $take($new, $units[$k]);
+                    $take($new, $units[$k], $pos);
                     $count[$new]++;
-                } else {
-                    unset($units[$k]['set'][$pos]);
                 }
             }
         }
@@ -184,6 +187,9 @@ class RebalanceService {
                         } elseif ($h === $uid || !isset($n[$h]) || $n[$h] - $n[$uid] < 2 || $rules->inTeam($h) || isset($units[$k]['manual'][$pos])) {
                             continue;
                         }
+                        if (in_array($uid, $units[$k]['set'], true)) {
+                            continue; // hat an diesem Termin schon einen Platz
+                        }
                         $g = $gap($uid, $units[$k], $pos);
                         if ($g === null || $g < 0) {
                             continue;
@@ -200,11 +206,11 @@ class RebalanceService {
                 [, , , , $pos, $k] = $best;
                 $h = $units[$k]['set'][$pos] ?? null;
                 if ($h !== null) {
-                    $drop($h, $units[$k]);
+                    $drop($h, $units[$k], $pos);
                     $n[$h]--;
                 }
                 $units[$k]['set'][$pos] = $uid;
-                $take($uid, $units[$k]);
+                $take($uid, $units[$k], $pos);
                 $n[$uid]++;
             }
         }

@@ -109,10 +109,10 @@ class SwapService {
                 continue;
             }
             foreach ($na[$o['id']] ?? [] as $osid => $a) {
-                if ($o['id'] === $ev['id'] && $this->teams->canCombine((int)$osid, $sid)) {
-                    continue; // diese beiden Dienste darf eine Person zusammen übernehmen
-                }
                 foreach ($a as $op => $ou) {
+                    if ($o['id'] === $ev['id'] && $this->teams->combine()->mode((int)$osid, (int)$op, $sid, $pos) !== '') {
+                        continue; // diese beiden Plätze darf eine Person zusammen übernehmen
+                    }
                     if ($ou === $uid && !self::inList([$o['id'], $osid, $op], $ignore) && !($o['id'] === $ev['id'] && $osid === $sid && $op === $pos)) {
                         $p[] = $this->name($uid) . ' hat zur selben Zeit schon einen Dienst.';
                         break 3;
@@ -129,7 +129,7 @@ class SwapService {
         }
         $set[$pos] = $uid;
         $people = array_filter($members, fn ($m) => $m['active']);
-        $checker = new Planner($svc, $people, $this->store->pairs($sid), new Availability([], $this->settings->timezone()), new PlanContext());
+        $checker = new Planner($svc, $people, $this->store->pairs($sid), new Availability([], $this->settings->timezone()), new PlanContext($this->teams->combine()));
         foreach ($checker->ruleViolations($set, fn ($u) => $this->name($u)) as $v) {
             $p[] = $v;
         }

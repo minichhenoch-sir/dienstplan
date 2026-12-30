@@ -2146,7 +2146,7 @@
 				h('ul', { class: 'dp-list dp-pick' }, ...candidates.filter((c) => c.uid !== current).map((c) => {
 					const bad = !c.available || c.violations.length
 					return h('li', { class: bad ? 'is-muted is-warn' : '' }, h('button', { class: 'dp-pick-btn', onclick: () => set(c.uid) },
-						h('span', { class: 'dp-grow' }, c.name, c.experienced ? '' : h('em', {}, ' (Neuling)')),
+						h('span', { class: 'dp-grow' }, c.name, c.experienced ? '' : h('em', {}, ' (Neuling)'), (c.also || []).length ? h('em', {}, ` (auch ${c.also.map((q) => posName(sid, q)).join(', ')})`) : null),
 						h('small', {}, !c.available ? '⚠ ' + (c.reason || 'kann nicht') : (c.violations.length ? '⚠ ' + c.violations[0] : `bisher ${c.count} Dienst${c.count === 1 ? '' : 'e'}`))))
 				})))
 		}
@@ -2704,41 +2704,130 @@
 		}, h('i', { class: 'dp-dot', style: { background: svcColor(s.id) } }), s.name))))
 		const s = list.find((x) => x.id === ui.svcEdit)
 		out.push(serviceDetail(s))
-		if (isLead() && services().length > 1) out.push(combineCard())
+		if (isLead() && (services().length > 1 || kindsOf(s).length > 1)) out.push(combineCard())
 		return out
 	}
 
-	/** Welche Dienste darf eine Person am selben Termin zusammen übernehmen? */
+	/** Was darf eine Person am selben Termin zusammen übernehmen? Ganze Dienste oder einzelne Plätze, auch im selben Dienst */
 	function combineCard() {
-		const pairs = (S().combine || []).map((p) => p.slice())
-		const nm = (id) => (svcById(id) || {}).name || '?'
-		const save = (list) => act(() => api('POST', '/combine', { pairs: list }), 'Gespeichert')
-		// Zur Wahl steht nur, was etwas bewirkt: zwei verschiedene Dienste, noch nicht erlaubt, mindestens eine gemeinsame Person
-		const uids = (s) => new Set((s.members || []).filter((m) => m.active).map((m) => m.uid))
-		const common = (x, y) => { const u = uids(x); return [...uids(y)].some((v) => u.has(v)) }
-		const isPair = (x, y) => pairs.some((p) => p.includes(x.id) && p.includes(y.id))
-		const partners = (x) => services().filter((y) => y.id !== x.id && !isPair(x, y) && common(x, y))
-		const options = (list) => list.map((s) => h('option', { value: s.id }, s.name))
-		const first = services().filter((s) => partners(s).length)
-		const lonely = services().filter((s) => !services().some((y) => y.id !== s.id && common(s, y)))
+		const rules = (S().combine || []).slice()
+		const save = (list) => act(() => api('POST', '/combine', { rules: list }), 'Gespeichert')
+		const key = (x) => x.join(':')
+		const parse = (v) => v.split(':').map(Number)
+		// Seite = [Dienst, Platz]; Platz 0 = ganzer Dienst
+		const name = ([sid, p]) => { const s = svcById(sid); return !s ? '?' : p ? `${s.name} · ${posName(sid, p)}` : kindsOf(s).length > 1 ? `${s.name} (alle Plätze)` : s.name }
+		const may = (m, slots) => !(m.allowed || []).length || slots.some((p) => m.allowed.includes(p))
+		const people = ([sid, p]) => {
+			const s = svcById(sid), k = p ? kindsOf(s).find((x) => x.slots[0] === p) : null
+			return new Set((s.members || []).filter((m) => m.active && (!k || may(m, k.slots))).map((m) => m.uid))
+		}
+		const common = (x, y) => { const u = people(x); return [...people(y)].some((v) => u.has(v)) }
+		// schon erlaubt, auch über eine Regel für den ganzen Dienst
+		const in1 = (r, x) => r[0] === x[0] && (!r[1] || r[1] === x[1])
+		const has = (x, y) => rules.some((r) => (in1(r.a, x) && in1(r.b, y)) || (in1(r.a, y) && in1(r.b, x)))
+		const sides = services().flatMap((s) => { const ks = kindsOf(s); return ks.length > 1 ? [[s.id, 0], ...ks.map((k) => [s.id, k.slots[0]])] : [[s.id, 0]] })
+		// Zur Wahl steht nur, was etwas bewirkt: verschieden, noch nicht erlaubt, mindestens eine gemeinsame Person
+		const fits = (x, y) => (x[0] !== y[0] || (x[1] && y[1] && x[1] !== y[1])) && !has(x, y) && common(x, y)
+		const partners = (x) => sides.filter((y) => fits(x, y))
+		const options = (list) => services().map((s) => {
+			const l = list.filter((x) => x[0] === s.id)
+			if (!l.length) return null
+			const opts = l.map((x) => h('option', { value: key(x) }, name(x)))
+			return kindsOf(s).length > 1 ? h('optgroup', { label: s.name }, ...opts) : opts[0]
+		}).filter(Boolean)
+		const first = sides.filter((x) => partners(x).length)
 		const a = h('select', { onchange: () => fill() }, ...options(first)), b = h('select', {})
+		const modes = [['need', 'nur wenn es eng wird'], ['together', 'möglichst immer zusammen']]
+		const modeSel = (v, on) => { const s = h('select', { class: on ? 'dp-small-sel dp-mode-sel' : '', onchange: on, 'aria-label': 'Wann zusammen einteilen?' }, ...modes.map(([m, l]) => h('option', { value: m }, l))); s.value = v; return s }
+		const mode = modeSel('need', null)
 		const why = h('p', { class: 'dp-hint' })
-		const names = (list) => list.map((s) => `„${s.name}“`).join(', ')
 		const fill = () => {
-			const x = svcById(+a.value)
+			const x = parse(a.value)
 			b.dpFill(...options(partners(x)))
-			const none = services().filter((y) => y.id !== x.id && !common(x, y))
-			why.textContent = none.length ? `Nicht zur Wahl: ${names(none)} – dort ist niemand, der auch in „${x.name}“ ist.` : ''
+			const none = services().filter((s) => s.id !== x[0] && !common(x, [s.id, 0]))
+			why.textContent = none.length ? `Nicht zur Wahl: ${none.map((s) => `„${s.name}“`).join(', ')} – dort ist niemand, der auch „${name(x)}“ übernimmt.` : ''
 			why.hidden = !none.length
 		}
 		if (first.length) fill()
 		return h('section', { class: 'dp-card' }, h('h3', {}, 'Mehrere Dienste gleichzeitig'),
-			h('p', { class: 'dp-hint' }, 'Diese Dienste darf eine Person am selben Termin zusammen übernehmen, z. B. Technik und Schlüsseldienst. Die App fragt zuerst andere und teilt nur doppelt ein, wenn es sonst eng wird. Alles andere bleibt ausgeschlossen.'),
-			pairs.length ? h('ul', { class: 'dp-list' }, ...pairs.map((p, i) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, nm(p[0])), ' + ', h('strong', {}, nm(p[1]))),
-				btn('Löschen', () => save(pairs.filter((_, j) => j !== i)), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Noch nichts erlaubt: Jede Person hat je Termin höchstens einen Dienst.'),
-			first.length ? [h('div', { class: 'dp-form' }, field('Dienst', a), field('zusammen mit', b), h('div', { class: 'dp-field' }, h('span', {}, ' '),
-				btn('Erlauben', () => save([...pairs, [+a.value, +b.value]]), 'is-primary'))), why]
-				: h('p', { class: 'dp-hint' }, lonely.length === services().length ? 'Zurzeit ist niemand in mehreren Diensten – es gibt nichts zu kombinieren.' : 'Alle Dienste mit gemeinsamen Personen sind schon erlaubt.'))
+			h('p', { class: 'dp-hint' }, 'Das darf eine Person am selben Termin zusammen übernehmen: ganze Dienste oder einzelne Plätze, auch zwei Plätze im selben Dienst (z. B. Ton + Aufnahme). Alles andere bleibt ausgeschlossen.'),
+			h('p', { class: 'dp-hint' }, '„Nur wenn es eng wird“: Die App nimmt bevorzugt andere. „Möglichst immer zusammen“: Dieselbe Person macht nach Möglichkeit beides. Gilt beim nächsten Vorschlag.'),
+			rules.length ? h('ul', { class: 'dp-list' }, ...rules.map((r, i) => h('li', {}, h('span', { class: 'dp-grow' }, h('strong', {}, name(r.a)), ' + ', h('strong', {}, name(r.b))),
+				modeSel(r.mode, (e) => save(rules.map((x, j) => (j === i ? Object.assign({}, x, { mode: e.target.value }) : x)))),
+				btn('Löschen', () => save(rules.filter((_, j) => j !== i)), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Noch nichts erlaubt: Jede Person hat je Termin höchstens einen Platz.'),
+			first.length ? [h('div', { class: 'dp-form dp-combine' }, field('Dienst oder Platz', a), field('zusammen mit', b), field('Wann?', mode), h('div', { class: 'dp-field' }, h('span', {}, ' '),
+				btn('Erlauben', () => save([...rules, { a: parse(a.value), b: parse(b.value), mode: mode.value }]), 'is-primary'))), why]
+				: h('p', { class: 'dp-hint' }, 'Nichts (weiter) zu kombinieren: Es gibt keine Plätze mit gemeinsamen Personen, die noch nicht erlaubt sind.'))
+	}
+
+	// ---- Umzug auf eine andere Nextcloud (nur Admins)
+	async function transferDownload(prefix = 'dienstplan-umzug') {
+		const data = await api('GET', '/transfer')
+		const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }))
+		const a = h('a', { href: url, download: `${prefix}-${todayIso()}.json` })
+		document.body.append(a); a.click(); a.remove()
+		setTimeout(() => URL.revokeObjectURL(url), 60000)
+		return data
+	}
+	function transferCard() {
+		const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true })
+		file.addEventListener('change', async () => {
+			const f = file.files[0]
+			file.value = ''
+			if (!f) return
+			let data
+			try { data = JSON.parse(await f.text()) } catch (e) { toast('Die Datei lässt sich nicht lesen.', true); return }
+			transferSheet(data)
+		})
+		return h('section', { class: 'dp-card' }, h('h3', {}, 'Umzug auf eine andere Nextcloud'),
+			h('p', { class: 'dp-hint' }, 'Schreibt den ganzen Dienstplan in eine Datei: Dienste, Mitglieder, Regeln, Termine, Einteilungen, Abwesenheiten, Tauschanfragen, „Wer dient?“, Personen ohne Konto mit ihren Zugängen und alle Einstellungen. Auf der anderen Nextcloud den Dienstplan installieren und die Datei hier einlesen.'),
+			h('p', { class: 'dp-hint' }, 'Die Datei enthält persönliche Daten und Zugänge (z. B. für SMS). Bitte sicher aufbewahren und nach dem Umzug löschen.'),
+			h('div', { class: 'dp-row-end' }, file,
+				btn('Datei einlesen …', () => file.click(), '', { offlineOk: false }),
+				btn('Alles exportieren', async () => { busy(true); try { const d = await transferDownload(); toast(`Exportiert: ${d.counts.dp_services} Dienste, ${d.counts.dp_events} Termine, ${d.counts.dp_assign} Einteilungen`) } catch (e) { toast(e.message, true) } finally { busy(false) } }, 'is-primary', { offlineOk: false })))
+	}
+	async function transferSheet(data) {
+		busy(true)
+		let pre
+		try { pre = await api('POST', '/transfer/preview', { file: { format: data.format, formatVersion: data.formatVersion, appVersion: data.appVersion, accounts: data.accounts, groups: data.groups } }) } catch (e) { toast(e.message, true); return } finally { busy(false) }
+		const map = {}
+		const rows = pre.accounts.map((x) => {
+			map[x.uid] = x.to
+			const li = h('li', {})
+			let label = x.toName, note = x.check ? 'gleicher Benutzername, anderer Name – bitte prüfen' : { uid: '', email: 'gleiche E-Mail-Adresse', name: 'gleicher Name' }[x.how] || ''
+			const draw = (pick = false) => li.dpFill(
+				h('span', { class: 'dp-grow' }, h('strong', {}, x.name), h('small', {}, ' ' + x.uid), h('br'), map[x.uid] ? `→ ${label} (${map[x.uid]})` : '→ Person ohne Konto', note ? h('small', {}, ' · ' + note) : null),
+				map[x.uid] ? btn('Ohne Konto', () => { map[x.uid] = ''; note = ''; draw() }, 'is-small is-ghost') : null,
+				btn(pick ? 'Abbrechen' : 'Konto wählen', () => draw(!pick), 'is-small is-ghost'),
+				pick ? userSearch((u) => { map[x.uid] = u.uid; label = u.name; note = ''; draw() }, 'Konto hier suchen …') : null)
+			draw()
+			return li
+		})
+		const c = data.counts || {}
+		const gone = pre.groups.filter((g) => !g.exists), more = pre.groups.filter((g) => g.exists)
+		const full = pre.existing.services || pre.existing.events
+		openSheet('Dienstplan einlesen',
+			h('p', { class: 'dp-text' }, `Datei vom ${new Date(data.created).toLocaleString('de-DE')}, Version ${data.appVersion}: ${c.dp_services} Dienste, ${c.dp_events} Termine, ${c.dp_assign} Einteilungen, ${c.dp_absence} Abwesenheiten, ${c.dp_persons} Personen ohne Konto.`),
+			full ? h('p', { class: 'dp-text' }, h('strong', {}, `Achtung: Der Dienstplan hier (${pre.existing.services} Dienste, ${pre.existing.events} Termine) wird vollständig ersetzt.`), ' Vorher wird er als Datei gesichert.') : null,
+			rows.length ? [h('div', { class: 'dp-sub' }, 'Welches Konto ist hier wer?'), h('p', { class: 'dp-hint' }, 'Wer hier kein Konto hat, kommt als Person ohne Konto mit – alle Einteilungen bleiben erhalten.'), h('ul', { class: 'dp-list' }, ...rows)] : null,
+			gone.length ? h('p', { class: 'dp-hint' }, `Diese Gruppen gibt es hier nicht: ${gone.map((g) => g.name).join(', ')}. Ihre Mitglieder werden direkt in die Dienste eingetragen.`) : null,
+			more.length ? h('p', { class: 'dp-hint' }, `Diese Gruppen gibt es hier auch: ${more.map((g) => `${g.name} (hier ${g.here} Mitglieder)`).join(', ')}. Alle Mitglieder dieser Gruppen gehören dann zum jeweiligen Dienst.`) : null,
+			h('p', { class: 'dp-hint' }, 'Nicht übertragbar, weil es nur auf dem alten Server gilt: Push-Nachrichten je Gerät, offene Anmeldungen und die persönliche Auswahl, welche Kalender als „belegt“ zählen. Die Kalender-Einträge legt die App hier neu an.'),
+			h('div', { class: 'dp-row-end' }, h('button', { class: 'dp-btn', onclick: () => closeSheet() }, 'Abbrechen'),
+				btn(full ? 'Sichern und ersetzen' : 'Einlesen', async () => {
+					busy(true)
+					let r
+					try {
+						if (full) await transferDownload('dienstplan-sicherung')
+						r = await api('POST', '/transfer', { file: data, map })
+					} catch (e) { toast(e.status === 413 ? 'Die Datei ist für diesen Server zu groß (post_max_size erhöhen).' : e.message, true); return } finally { busy(false) }
+					await refresh(true)
+					openSheet('Umzug fertig',
+						h('p', { class: 'dp-text' }, `Alles übernommen und nachgezählt: ${r.counts.dp_services} Dienste, ${r.counts.dp_events} Termine, ${r.counts.dp_assign} Einteilungen, ${r.counts.dp_absence} Abwesenheiten.` + (r.noAccount ? ` ${peopleCount(r.noAccount)} ohne Konto übernommen.` : '')),
+						r.notes.length ? h('ul', { class: 'dp-warn' }, ...r.notes.map((n) => h('li', {}, n))) : null,
+						h('p', { class: 'dp-hint' }, 'Bitte den Dienstplan auf der alten Nextcloud jetzt abschalten, sonst verschicken beide Erinnerungen. Push-Nachrichten schaltet jede Person auf ihrem Gerät neu ein; Personen mit Dienstplan-Zugang brauchen die neue Adresse.'),
+						h('div', { class: 'dp-row-end' }, h('button', { class: 'dp-btn is-primary', onclick: () => closeSheet() }, 'Fertig')))
+				}, full ? 'is-danger' : 'is-primary')))
 	}
 
 	/** Dabei ab / bis – danach den schon verteilten Plan sparsam anpassen (erst als Vorschlag) */
@@ -3243,6 +3332,7 @@
 					if (r) renderView()
 				}, 'is-primary'))))
 		}
+		if (S().isAdmin) out.push(transferCard())
 		const testOut = h('p', { class: 'dp-hint' })
 		out.push(h('section', { class: 'dp-card' }, h('h3', {}, 'Benachrichtigungen prüfen'),
 			h('p', { class: 'dp-hint' }, isExt() ? 'Schickt dir eine E-Mail (und Push, wenn eingeschaltet).' : 'Schickt dir eine Nextcloud-Benachrichtigung und eine E-Mail (und Push, wenn eingeschaltet).'),

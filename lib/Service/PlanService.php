@@ -273,7 +273,7 @@ class PlanService {
     /** Prüf-Planer eines Dienstes (ohne Fairness-Verlauf) für Hinweise. */
     private function checker(int $sid, Availability $avail): ?Planner {
         $svc = $this->teams->service($sid);
-        return $svc ? new Planner($svc, $this->teams->activeMembers($sid), $this->store->pairs($sid), $avail, new PlanContext(), $this->settings->timezone(), $this->store->teams($sid)) : null;
+        return $svc ? new Planner($svc, $this->teams->activeMembers($sid), $this->store->pairs($sid), $avail, new PlanContext($this->teams->combine()), $this->settings->timezone(), $this->store->teams($sid)) : null;
     }
 
     /**
@@ -459,7 +459,7 @@ class PlanService {
         $assign = $this->store->assignments(array_column($events, 'id'));
         $manual = $keepManual ? $this->store->manualSlots(array_column($events, 'id')) : [];
         $keptManual = 0;
-        $ctx = new PlanContext($this->teams->combinations());
+        $ctx = new PlanContext($this->teams->combine());
         $open = [];
         $kept = 0;
         $unpublished = 0;
@@ -480,7 +480,7 @@ class PlanService {
                 $a = $assign[$ev['id']][$sid] ?? [];
                 if (!$mine && isset($later[$ev['id']]) && isset($planSet[$sid]) && (!$published || ($includePublished && $ev['start'] > $now))) {
                     // kommt in einem späteren Schritt dran: nur von Hand Gesetztes, das bleiben soll, belegt schon die Zeit
-                    $ctx->addBusy($ev['start'], $ev['end'], array_values(array_intersect_key($a, $manual[$ev['id']][$sid] ?? [])), $ev['allweek'], $ev['id'], $sid);
+                    $ctx->addBusy($ev['start'], $ev['end'], array_intersect_key($a, $manual[$ev['id']][$sid] ?? []), $ev['allweek'], $ev['id'], $sid);
                     continue;
                 }
                 if (!$mine) {
@@ -489,7 +489,7 @@ class PlanService {
                         $ctx->record($u, $ev['start'], $ev['allweek']);
                         $history[] = ['uid' => $u, 'service_id' => $sid, 'position' => $pos, 'start_ts' => $ev['start'], 'end_ts' => $ev['end'], 'event_id' => $ev['id']];
                     }
-                    $ctx->addBusy($ev['start'], $ev['end'], array_values($a), $ev['allweek'], $ev['id'], $sid);
+                    $ctx->addBusy($ev['start'], $ev['end'], $a, $ev['allweek'], $ev['id'], $sid);
                     continue;
                 }
                 if (isset($planSet[$sid]) && $published && $includePublished && $ev['start'] > $now) {
@@ -510,7 +510,7 @@ class PlanService {
                     };
                     $keptManual += count($fixed);
                     if ($fixed) {
-                        $ctx->addBusy($ev['start'], $ev['end'], array_values($fixed), $ev['allweek'], $ev['id'], $sid);
+                        $ctx->addBusy($ev['start'], $ev['end'], $fixed, $ev['allweek'], $ev['id'], $sid);
                     }
                     $open[] = [$ev, $sid, $fixed];
                     continue;
@@ -522,7 +522,7 @@ class PlanService {
                     $ctx->record($u, $ev['start'], $ev['allweek']);
                     $history[] = ['uid' => $u, 'service_id' => $sid, 'position' => $pos, 'start_ts' => $ev['start'], 'end_ts' => $ev['end'], 'event_id' => $ev['id']];
                 }
-                $ctx->addBusy($ev['start'], $ev['end'], array_values($a), $ev['allweek'], $ev['id'], $sid);
+                $ctx->addBusy($ev['start'], $ev['end'], $a, $ev['allweek'], $ev['id'], $sid);
             }
         }
         // Vorrang der Dienste: wichtigere Dienste zuerst einteilen (für den ganzen Zeitraum), damit sie bei
@@ -591,12 +591,14 @@ class PlanService {
             $inherit = [];
             $notInherited = false;
             foreach ($weekSlotsOf($ev, $sid, $svc) as $pos => $u) {
-                if ($pos > count($svc['positions']) || isset($fixed[$pos]) || in_array($u, $fixed, true) || in_array($u, $inherit, true)) {
+                // schon auf einem anderen Platz? Nur, wenn beides zusammen erlaubt ist
+                $twice = array_filter(array_keys($fixed + $inherit, $u, true), fn ($q) => $ctx->combine->mode($sid, $q, $sid, $pos) === '');
+                if ($pos > count($svc['positions']) || isset($fixed[$pos]) || $twice) {
                     continue;
                 }
                 $ok = true;
                 foreach ($group as $g) {
-                    $ok = $ok && $planners[$sid]->canWork($u, $g);
+                    $ok = $ok && $planners[$sid]->canWork($u, $g, $pos);
                 }
                 if ($ok) {
                     $inherit[$pos] = $u;
@@ -667,7 +669,7 @@ class PlanService {
         $gids = array_column($group, 'id');
         $gFrom = min(array_column($group, 'start'));
         $gTo = max(array_column($group, 'end'));
-        $ctx = new PlanContext($this->teams->combinations());
+        $ctx = new PlanContext($this->teams->combine());
         // andere Dienste, die sich zeitlich überschneiden (auch andere Dienste desselben Termins)
         $near = $this->store->events($gFrom - 86400, $gTo + 86400);
         $na = $this->store->assignments(array_column($near, 'id'));
@@ -677,7 +679,7 @@ class PlanService {
             }
             foreach ($na[$o['id']] ?? [] as $osid => $a) {
                 if (!(in_array($o['id'], $gids, true) && $osid === $sid)) {
-                    $ctx->addBusy($o['start'], $o['end'], array_values($a), $o['allweek'], $o['id'], (int)$osid);
+                    $ctx->addBusy($o['start'], $o['end'], $a, $o['allweek'], $o['id'], (int)$osid);
                 }
             }
         }

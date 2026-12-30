@@ -136,6 +136,8 @@ body.dp-body { margin: 0; background: var(--color-main-background, #f8fafc); col
 	.dp-mini-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dp-muted); cursor: pointer; }
 	.dp-days { display: flex; flex-wrap: wrap; gap: 6px; }
 	.dp-days label { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border: 1px solid var(--dp-border); border-radius: 999px; color: var(--dp-text); font-weight: 500; cursor: pointer; }
+	.dp-small-sel.dp-mode-sel { width: 230px; }
+	.dp-form.dp-combine { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
 	.dp-small-sel { width: 150px; flex: none; min-height: 32px; padding: 4px 8px; font-size: 13px; }
 
 	/* ---------- Kalender ---------- */

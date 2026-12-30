@@ -82,6 +82,54 @@ class Store {
         return is_int($val) ? IQueryBuilder::PARAM_INT : IQueryBuilder::PARAM_STR;
     }
 
+    // ---- Umzug auf eine andere Nextcloud ----
+    public function dump(string $table): array {
+        return $this->all($table);
+    }
+
+    public function countRows(string $table): int {
+        $qb = $this->db->getQueryBuilder();
+        $res = $qb->select($qb->func()->count('*'))->from($table)->executeQuery();
+        $n = (int)$res->fetchOne();
+        $res->closeCursor();
+        return $n;
+    }
+
+    /** Persönliche Einstellungen aller Personen. @return array<int,array{uid:string,key:string,value:string}> */
+    public function userPrefs(): array {
+        return array_map(fn ($r) => ['uid' => (string)$r['userid'], 'key' => (string)$r['configkey'], 'value' => (string)$r['configvalue']], $this->all('preferences', ['appid' => 'dienstplan']));
+    }
+
+    /** Alle Daten der App ersetzen; die Nummern bleiben, damit alle Verweise stimmen. In atomic() aufrufen. */
+    public function replaceAll(array $tables): void {
+        foreach (array_merge(array_keys($tables), ['dp_links', 'dp_logins']) as $t) {
+            $this->db->getQueryBuilder()->delete($t)->executeStatement();
+        }
+        // Push-Geräte und Einstellungen früherer Personen ohne Konto: die Nummern gehören jetzt anderen
+        foreach (['dp_push' => 'uid', 'preferences' => 'userid'] as $t => $col) {
+            $qb = $this->db->getQueryBuilder();
+            $qb->delete($t)->where($qb->expr()->like($col, $qb->createNamedParameter('ext:%')));
+            if ($t === 'preferences') {
+                $qb->andWhere($qb->expr()->eq('appid', $qb->createNamedParameter('dienstplan')));
+            }
+            $qb->executeStatement();
+        }
+        foreach ($tables as $t => $rows) {
+            foreach ($rows as $r) {
+                $qb = $this->db->getQueryBuilder();
+                $qb->insert($t);
+                foreach ($r as $col => $val) {
+                    $qb->setValue((string)$col, $qb->createNamedParameter($val, $this->type($val)));
+                }
+                $qb->executeStatement();
+            }
+            if ($rows && isset($rows[0]['id']) && $this->db->getDatabaseProvider() === IDBConnection::PLATFORM_POSTGRES) {
+                // PostgreSQL zählt eigene Nummern nicht mit
+                $this->db->executeQuery("SELECT setval(pg_get_serial_sequence('*PREFIX*" . $t . "', 'id'), (SELECT MAX(id) FROM *PREFIX*" . $t . '))')->closeCursor();
+            }
+        }
+    }
+
     private static function json(?string $s): array {
         $v = $s ? json_decode($s, true) : null;
         return is_array($v) ? $v : [];
