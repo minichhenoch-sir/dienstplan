@@ -97,7 +97,8 @@ class TeamService {
     }
 
     private static function rhythmPart(array $f): array {
-        return ['rhythmWeeks' => $f['rhythmWeeks'] ?? null, 'rhythmStart' => $f['rhythmStart'] ?? null, 'turnus' => $f['turnus'] ?? null, 'from' => $f['from'] ?? null, 'until' => $f['until'] ?? null];
+        return ['rhythmWeeks' => $f['rhythmWeeks'] ?? null, 'rhythmStart' => $f['rhythmStart'] ?? null, 'turnus' => $f['turnus'] ?? null, 'from' => $f['from'] ?? null, 'until' => $f['until'] ?? null,
+            'reserve' => $f['reserve'] ?? null];
     }
 
     /**
@@ -177,6 +178,18 @@ class TeamService {
 
     public function activeMembers(int $serviceId): array {
         return array_filter($this->members($serviceId), fn ($m) => $m['active']);
+    }
+
+    /** Wer eingesetzt werden kann: aktive Mitglieder und die Reserve (auch „nur Reserve“) */
+    public function usableMembers(int $serviceId): array {
+        return array_filter($this->members($serviceId), fn ($m) => $m['active'] || $m['reserve'] !== null);
+    }
+
+    /** Reserveliste des Dienstes in der Reihenfolge, in der gefragt wird. @return string[] */
+    public function reserves(int $serviceId): array {
+        $l = array_filter($this->members($serviceId), fn ($m) => $m['reserve'] !== null);
+        uasort($l, fn ($a, $b) => $a['reserve'] <=> $b['reserve']);
+        return self::uids($l);
     }
 
     /** Gehört die Person am Tag dieses Termins zum Dienst („dabei ab … bis …“)? */

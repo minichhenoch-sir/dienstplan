@@ -1,5 +1,13 @@
 # Änderungen
 
+## 1.13.0 – 2026-12-31
+- **Überschneidungen:** Wäre jemand dran, hat aber zur selben Zeit einen anderen Dienst, tauscht die App beim Vorschlag mit dem Nächsten, der kann. Die Übersicht listet alle Fälle auf. Jeder Tausch lässt sich zurücknehmen oder von Hand ändern. Von Hand Gesetztes und Freigegebenes ändert die App nicht, sie fragt nach. Steht jemand zur selben Zeit doppelt im Plan, gibt es jetzt einen Hinweis.
+- **Reserveliste je Dienst:** Gibt jemand seinen Dienst ab, wird der Erste auf der Liste gefragt, der kann, bei einer Absage der Nächste. Eingetragen wird erst nach der Zusage. Für Personen ohne Zugang tragen Verantwortliche die Antwort unter „Anfragen“ ein. Kann niemand von der Reserve, sehen es wie bisher alle Passenden.
+- **„… kann nicht“ für andere:** Verantwortliche können einen freigegebenen Dienst im Namen der Person abgeben (Platz antippen).
+- **Gleichmäßiger verteilt:** Bei Regeln wie „A nur zusammen mit B“ kamen manche viel öfter dran als andere. Das ist behoben, auch bei Diensten mit verschiedenen Plätzen und fester Reihenfolge. Wer in mehreren Diensten dient, kommt beim gleichmäßigen Verteilen in jedem davon etwas seltener dran.
+- **„Wie oft ist jeder dran?“:** Die Übersicht zeigt je Platz die kleinste und größte Zahl und warnt, wenn es ungleich ist oder zu wenige Leute da sind. Vor dem Freigeben steht es noch einmal da.
+- **Export zum Lesen und Einlesen:** Die Datei enthält jetzt jede Einteilung mit Namen, Herkunft (von Hand, Reihenfolge, Ersatz, Tausch, Reserve …) und Grund. Eine andere Nextcloud kann sie weiterhin einlesen. Auf Wunsch ohne Passwörter und SMS-Zugänge. Bei Einteilungen von früher steht nur, was noch bekannt ist.
+
 ## 1.12.0 – 2026-12-30
 - **Feste Reihenfolge, die weitergeht:** Die Mitglieder kommen immer in derselben Reihenfolge dran (Anna, Ben, Clara, wieder Anna …), auch im nächsten Zeitraum. Kann jemand nicht, wird abgegeben, getauscht oder von Hand geändert, springt Ersatz ein und die Reihenfolge bleibt. Beim Termin steht dann, wer eigentlich dran wäre. Ersatz ist möglichst jemand, der nicht gerade erst dran war oder gleich wieder dran ist.
 - **Einstellbar beim Dienst und beim Erstellen des Plans:** „feste Reihenfolge“ oder „gleichmäßig verteilen“. Neue Dienste beginnen mit der festen Reihenfolge, vorhandene behalten ihre Einstellung. Der bisherige „feste Turnus“ ist jetzt die feste Reihenfolge.

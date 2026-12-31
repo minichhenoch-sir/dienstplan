@@ -9,7 +9,8 @@ use OCA\Dienstplan\Db\Store;
  * Tauschen und Abgeben von Diensten (ein Platz = Termin + Dienst + Platznummer).
  * - ask:   A bittet B, seinen Dienst zu übernehmen (B stimmt zu)
  * - trade: A bietet B einen Tausch an (A übernimmt dafür einen Dienst von B)
- * - open:  A kann nicht – der Platz wird frei, jedes passende Mitglied kann ihn übernehmen
+ * - open:  A kann nicht – der Platz wird frei. Hat der Dienst eine Reserveliste, wird einer nach dem anderen gefragt (to = wer
+ *          gerade gefragt ist); erst wenn niemand zusagt (oder ohne Reserve) kann jedes passende Mitglied übernehmen
  */
 class SwapService {
     public function __construct(
@@ -55,16 +56,16 @@ class SwapService {
     }
 
     /** Platz setzen – bei Wochendiensten für alle Termine der Woche, die noch dieselbe Person haben. */
-    private function setSlot(int $eventId, int $sid, int $pos, ?string $uid): void {
+    private function setSlot(int $eventId, int $sid, int $pos, ?string $uid, string $origin = 'member', string $reason = '', string $by = ''): void {
         $ev = $this->store->event($eventId);
         $before = $this->assigned($eventId, $sid, $pos);
         foreach ($ev ? $this->plan->weekGroup($ev, $sid) : [] as $g) {
             if ($g['id'] === $eventId || $this->assigned($g['id'], $sid, $pos) === $before) {
-                $this->store->setAssignment($g['id'], $sid, $pos, $uid);
+                $this->store->setAssignment($g['id'], $sid, $pos, $uid, false, $origin, $reason, $by);
             }
         }
         if (!$ev) {
-            $this->store->setAssignment($eventId, $sid, $pos, $uid);
+            $this->store->setAssignment($eventId, $sid, $pos, $uid, false, $origin, $reason, $by);
         }
     }
 
@@ -86,7 +87,7 @@ class SwapService {
         if (!isset($members[$uid])) {
             return [$this->name($uid) . ' gehört nicht zum Dienst „' . $svc['name'] . '“.'];
         }
-        if (!$members[$uid]['active']) {
+        if (!$members[$uid]['active'] && $members[$uid]['reserve'] === null) {
             return [$this->name($uid) . ' wird zurzeit nicht eingeteilt.'];
         }
         if (!$this->teams->memberAt($uid, $sid, $ev)) {
@@ -128,7 +129,7 @@ class SwapService {
             }
         }
         $set[$pos] = $uid;
-        $people = array_filter($members, fn ($m) => $m['active']);
+        $people = $this->teams->usableMembers($sid);
         $checker = new Planner($svc, $people, $this->store->pairs($sid), new Availability([], $this->settings->timezone()), new PlanContext($this->teams->combine()));
         foreach ($checker->ruleViolations($set, fn ($u) => $this->name($u)) as $v) {
             $p[] = $v;
@@ -217,16 +218,7 @@ class SwapService {
                 $this->settle([$from], $eventId, $sid);
             }
             $this->plan->syncCalendars();
-            $text = 'Ersatz gesucht: ' . $slot;
-            $long = 'Abgegeben von ' . $this->name($from) . '.' . ($note ? "\n„" . $note . '“' : '');
-            $sent = [$from];
-            foreach (TeamService::uids($this->teams->members($sid)) as $uid) {
-                if (!in_array($uid, $sent, true) && !$this->problems($uid, $ev, $sid, $pos)) {
-                    $this->notify->send($uid, 'open', $text . ' – kannst du übernehmen?', $long, 'swap', (string)$id);
-                    $sent[] = $uid;
-                }
-            }
-            $this->notify->toManagers($sid, 'open', $text, $long, $sent);
+            $this->askNext($this->store->swap($id), 'Abgegeben von ' . $this->name($from) . '.', [$from, $actor]);
             return $this->store->swap($id);
         }
         if (!$to || $to === $from) {
@@ -261,9 +253,66 @@ class SwapService {
         return $this->store->swap($id);
     }
 
-    /** B nimmt an / lehnt ab. */
+    /** Kann die Person selbst im Dienstplan antworten? (Konto oder benutzbarer Dienstplan-Zugang) */
+    public function canAnswer(string $uid): bool {
+        $p = $this->settings->person($uid);
+        return !Settings::isExternal($uid) || ($p && $p['login'] && $p['hasPassword'] && !$p['loginOff']);
+    }
+
+    /**
+     * Abgegebener Dienst: den Nächsten auf der Reserveliste fragen, der kann. Ist niemand mehr übrig, erfahren es alle Passenden.
+     * @param string $why was gerade passiert ist @param string[] $know wissen es schon
+     */
+    private function askNext(array $s, string $why, array $know = []): void {
+        $ev = $this->store->event($s['eventId']);
+        if (!$ev) {
+            return;
+        }
+        [$sid, $pos, $id] = [$s['serviceId'], $s['position'], (string)$s['id']];
+        $text = 'Ersatz gesucht: ' . $this->notify->slot($ev, $sid, $pos);
+        $note = $s['note'] ? "\n„" . $s['note'] . '“' : '';
+        $asked = $s['asked'];
+        $list = $this->teams->reserves($sid);
+        foreach ($list as $u) {
+            if ($u === $s['from'] || in_array($u, $asked, true) || $this->problems($u, $ev, $sid, $pos)) {
+                continue;
+            }
+            $asked[] = $u;
+            if (!$this->store->askSwap($s['id'], $s['to'], $u, $asked)) {
+                return; // inzwischen erledigt oder weitergefragt
+            }
+            $can = $this->canAnswer($u);
+            $this->notify->send($u, 'request', 'Du bist Reserve. Kannst du einspringen? ' . $this->notify->slot($ev, $sid, $pos), 'Abgegeben von ' . $this->name($s['from']) . '.' . $note . "\n"
+                . ($can ? 'Bitte im Dienstplan annehmen oder ablehnen.' : 'Bitte gib den Verantwortlichen Bescheid.'), 'swap', $id);
+            $this->notify->toManagers($sid, 'open', $text, $why . $note . "\nGefragt ist jetzt: " . $this->name($u) . ' (Reserve).'
+                . ($can ? '' : ' Die Person kann nicht selbst antworten. Bitte fragen und die Antwort unter „Anfragen“ eintragen.'), array_merge($know, [$u]));
+            return;
+        }
+        if (!$this->store->askSwap($s['id'], $s['to'], null, $asked)) {
+            return;
+        }
+        $sent = array_merge($know, [$s['from']]);
+        foreach (TeamService::uids($this->teams->members($sid)) as $uid) {
+            // wer als Reserve schon abgesagt hat, wird nicht noch einmal gefragt
+            if (!in_array($uid, $sent, true) && !in_array($uid, $asked, true) && !$this->problems($uid, $ev, $sid, $pos)) {
+                $this->notify->send($uid, 'open', $text . ' – kannst du übernehmen?', $why . $note, 'swap', $id);
+                $sent[] = $uid;
+            }
+        }
+        $this->notify->toManagers($sid, 'open', $text, $why . $note . ($list ? "\nVon der Reserve kann niemand – jetzt sind alle Passenden gefragt." : ''), $sent);
+    }
+
+    /** B nimmt an / lehnt ab. Bei der Reserve dürfen auch Verantwortliche die Antwort eintragen (z. B. nach einem Anruf). */
     public function answer(string $actor, int $id, bool $accept): array {
         $s = $this->store->swap($id);
+        if ($s && $s['kind'] === 'open' && $s['status'] === 'open' && $s['to'] !== null && ($s['to'] === $actor || $this->teams->canManage($actor, $s['serviceId']))) {
+            if ($accept) {
+                return $this->fill($s, $s['to'], $actor);
+            }
+            $this->notify->dismiss('swap', (string)$id, $s['to']);
+            $this->askNext($s, $this->name($s['to']) . ' (Reserve) kann nicht.', [$actor]);
+            return $this->store->swap($id);
+        }
         if (!$s || $s['status'] !== 'open' || $s['to'] !== $actor) {
             throw new \InvalidArgumentException('Diese Anfrage ist nicht (mehr) offen.');
         }
@@ -304,9 +353,9 @@ class SwapService {
             throw new \InvalidArgumentException('Diese Anfrage ist nicht (mehr) offen.');
         }
         if ($s['kind'] === 'trade') {
-            $this->setSlot($s['otherEventId'], $s['otherServiceId'], $s['otherPosition'], $s['from']);
+            $this->setSlot($s['otherEventId'], $s['otherServiceId'], $s['otherPosition'], $s['from'], 'member', 'Getauscht mit ' . $this->name($s['to']) . '.', $actor);
         }
-        $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['to']);
+        $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['to'], 'member', ($s['kind'] === 'trade' ? 'Getauscht mit ' : 'Übernommen von ') . $this->name($s['from']) . '.', $actor);
         $this->closeOthers($s['eventId'], $s['serviceId'], $s['position'], $id, $actor);
         $this->settle([$s['from'], $s['to']], $s['eventId'], $s['serviceId']);
         if ($s['kind'] === 'trade') {
@@ -327,6 +376,18 @@ class SwapService {
         if (!$s || $s['status'] !== 'open' || $s['kind'] !== 'open') {
             throw new \InvalidArgumentException('Dieser Dienst ist nicht mehr offen.');
         }
+        if ($s['to'] !== null && $s['to'] !== $actor) {
+            throw new \InvalidArgumentException('Gerade ist ' . $this->name($s['to']) . ' (Reserve) gefragt. Erst wenn von der Reserve niemand kann, können andere übernehmen.');
+        }
+        if ($actor === $s['from']) {
+            throw new \InvalidArgumentException('Du hast diesen Dienst selbst abgegeben – „Zurückziehen“ nutzen.');
+        }
+        return $this->fill($s, $actor, $actor);
+    }
+
+    /** $uid übernimmt den abgegebenen Dienst; eingetragen von $actor. */
+    private function fill(array $s, string $uid, string $actor): array {
+        $id = $s['id'];
         if ($this->assigned($s['eventId'], $s['serviceId'], $s['position']) !== null) {
             $this->store->closeSwap($id, 'void', $actor);
             throw new \InvalidArgumentException('Der Platz ist inzwischen besetzt.');
@@ -335,22 +396,21 @@ class SwapService {
         if (!$ev || $ev['end'] < time()) {
             throw new \InvalidArgumentException('Der Termin ist schon vorbei.');
         }
-        if ($actor === $s['from']) {
-            throw new \InvalidArgumentException('Du hast diesen Dienst selbst abgegeben – „Zurückziehen“ nutzen.');
-        }
-        if ($prob = $this->problems($actor, $ev, $s['serviceId'], $s['position'])) {
+        if ($prob = $this->problems($uid, $ev, $s['serviceId'], $s['position'])) {
             throw new \InvalidArgumentException(implode(' ', $prob));
         }
-        if (!$this->store->claimSwap($id, 'done', $actor)) {
+        if (!$this->store->claimSwap($id, 'done', $uid)) {
             throw new \InvalidArgumentException('Jemand anders war schneller – dieser Dienst ist schon vergeben.');
         }
-        $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $actor);
-        $this->settle([$s['from'], $actor], $s['eventId'], $s['serviceId']);
+        $reserve = $s['to'] === $uid;
+        $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $uid, $reserve ? 'reserve' : 'member', ($reserve ? 'Als Reserve eingesprungen für ' : 'Übernommen von ') . $this->name($s['from']) . '.', $actor);
+        // wer selbst zugesagt hat, weiß Bescheid; hat es jemand anders eingetragen, bleibt es als Änderung zum Mitteilen offen
+        $this->settle($actor === $uid ? [$s['from'], $uid] : [$s['from']], $s['eventId'], $s['serviceId']);
         $this->plan->syncCalendars();
         $this->notify->dismiss('swap', (string)$id);
-        $text = $this->name($actor) . ' übernimmt: ' . $this->notify->slot($ev, $s['serviceId'], $s['position']);
+        $text = $this->name($uid) . ($reserve ? ' (Reserve)' : '') . ' übernimmt: ' . $this->notify->slot($ev, $s['serviceId'], $s['position']);
         $this->notify->send($s['from'], 'taken', $text);
-        $this->notify->toManagers($s['serviceId'], 'taken', $text, 'Abgegeben von ' . $this->name($s['from']) . '.', [$s['from'], $actor]);
+        $this->notify->toManagers($s['serviceId'], 'taken', $text, 'Abgegeben von ' . $this->name($s['from']) . '.', [$s['from'], $uid, $actor]);
         return $this->store->swap($id);
     }
 
@@ -364,7 +424,7 @@ class SwapService {
             throw new \InvalidArgumentException('Diese Anfrage ist nicht (mehr) offen.');
         }
         if ($s['kind'] === 'open' && $this->assigned($s['eventId'], $s['serviceId'], $s['position']) === null) {
-            $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['from']);
+            $this->setSlot($s['eventId'], $s['serviceId'], $s['position'], $s['from'], 'member', 'Abgabe zurückgezogen.', $actor);
             if ($actor === $s['from']) {
                 $this->settle([$actor], $s['eventId'], $s['serviceId']);
             }
@@ -408,6 +468,7 @@ class SwapService {
             $s['toName'] = $this->name($s['to']);
             $s['decidedByName'] = $this->name($s['decidedBy']);
             $s['label'] = $this->teams->slotLabel($s['serviceId'], $s['position']);
+            $s['toCanAnswer'] = $s['to'] === null || $this->canAnswer($s['to']);
             $s['otherLabel'] = $s['otherServiceId'] ? $this->teams->slotLabel($s['otherServiceId'], (int)$s['otherPosition']) : null;
             return $s;
         };
@@ -415,7 +476,7 @@ class SwapService {
         $now = time();
         $openForMe = [];
         foreach ($list as $s) {
-            if ($s['kind'] === 'open' && $s['status'] === 'open' && $s['from'] !== $uid && $s['event']['end'] > $now && $this->teams->isMember($uid, $s['serviceId'])) {
+            if ($s['kind'] === 'open' && $s['status'] === 'open' && $s['to'] === null && $s['from'] !== $uid && $s['event']['end'] > $now && $this->teams->isMember($uid, $s['serviceId'])) {
                 $s['problems'] = $this->problems($uid, $full[$s['eventId']], $s['serviceId'], $s['position']);
                 $openForMe[] = $s;
             }

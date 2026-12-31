@@ -507,10 +507,30 @@ class PlanService {
         return fn ($u) => $this->settings->displayName($u);
     }
 
+    /** Grund einer Einteilung in Worten. @param array $w aus Planner::explain() @return array{0:string,1:string} */
+    private function why(array $svc, array $w): array {
+        $day = fn (int $ts): string => (new \DateTimeImmutable('@' . $ts))->setTimezone($this->settings->timezone())->format('d.m.Y');
+        $since = isset($w['last']) ? ' Zuletzt am ' . $day($w['last']) . '.' : ' In diesem Dienst vorher noch nicht dran.';
+        if (isset($w['with'])) {
+            return [$w['origin'], 'Übernimmt zusammen mit „' . ($svc['positions'][$w['with'] - 1] ?? '') . '“ auch diesen Platz.'];
+        }
+        $for = !isset($w['for']) ? 'Laut Reihenfolge war sonst niemand frei.' : 'Für ' . $this->settings->displayName($w['for']) . ' (' . match ($w['because']) {
+            'absent' => 'abgemeldet', 'cast' => 'dient an dem Termin anderweitig', 'calendar' => 'laut Kalender belegt',
+            'busy' => 'hat zur selben Zeit einen anderen Dienst', default => 'passt hier wegen einer Regel nicht',
+        } . ').';
+        return [$w['origin'], match ($w['origin']) {
+            'turn' => 'War laut fester Reihenfolge dran.' . $since,
+            'rhythm' => 'Passt zum eingestellten Rhythmus.' . $since,
+            'rise' => 'Rückt auf: war beim letzten Mal auf dem Platz davor.',
+            'sub' => $for . $since,
+            default => 'War am ehesten dran: bis dahin ' . $w['count'] . (($w['count'] ?? 0) === 1 ? ' Einsatz' : ' Einsätze') . ' im letzten Jahr.' . $since,
+        }];
+    }
+
     /** Prüf-Planer eines Dienstes (ohne Fairness-Verlauf) für Hinweise. */
     private function checker(int $sid, Availability $avail): ?Planner {
         $svc = $this->teams->service($sid);
-        return $svc ? new Planner($svc, $this->teams->activeMembers($sid), $this->store->pairs($sid), $avail, new PlanContext($this->teams->combine()), $this->settings->timezone(), $this->store->teams($sid)) : null;
+        return $svc ? new Planner($svc, $this->teams->usableMembers($sid), $this->store->pairs($sid), $avail, new PlanContext($this->teams->combine()), $this->settings->timezone(), $this->store->teams($sid)) : null;
     }
 
     /**
@@ -522,6 +542,7 @@ class PlanService {
         $this->loadMarks($from - 7 * 86400, $to);
         $assign = $this->store->assignments(array_column($events, 'id'));
         $manualAll = $this->store->manualSlots(array_column($events, 'id'));
+        $origins = $this->store->origins(array_column($events, 'id'));
         $casts = $this->cast->forEvents(array_column($events, 'id'));
         $lead = $this->settings->isLead($uid);
         $castEditor = $this->cast->editable($uid) !== [];
@@ -555,6 +576,8 @@ class PlanService {
             }
             return $out;
         };
+        // Personen, die zur selben Zeit in einem anderen Dienst stehen (nicht erlaubte Kombinationen)
+        $double = $managed ? $this->doubles($events, $assign) : [];
         $seriesSpecial = array_column($this->store->series(), 'special', 'id');
         $name = $this->name();
         $out = [];
@@ -598,6 +621,9 @@ class PlanService {
                                 : $name($u) . ' hat sich abgemeldet' . ($b['note'] ? ' (' . $b['note'] . ')' : '') . '.');
                         }
                     }
+                    foreach ($double[$ev['id']][$sid] ?? [] as $pos => $others) {
+                        $w[] = $name($a[$pos]) . ' ist zur selben Zeit auch eingeteilt: ' . implode(', ', array_map(fn ($o) => $this->teams->slotLabel($o[1], $o[2]), $others)) . '.';
+                    }
                     foreach ($a as $pos => $u) {
                         $allowed = $this->teams->members($sid)[$u]['allowed'] ?? [];
                         if ($allowed && !in_array((int)$pos, $allowed, true)) {
@@ -636,7 +662,12 @@ class PlanService {
                 $parts[] = ['service' => $sid, 'published' => $published, 'assign' => (object)$a, 'warnings' => $w, 'week' => $isWeek]
                     + ($canManage ? ['manual' => (object)($manualAll[$ev['id']][$sid] ?? []),
                         // feste Reihenfolge: wer war dran, für wen ist jemand eingesprungen?
-                        'turnOff' => $a ? array_values(array_diff($turns[$ev['id']][$sid] ?? [], $a)) : []] : []);
+                        'turnOff' => $a ? array_values(array_diff($turns[$ev['id']][$sid] ?? [], $a)) : [],
+                        // Herkunft je Platz: [Kennung, Bezeichnung, Grund]
+                        'why' => (object)array_map(fn ($pos) => [$origins[$ev['id']][$sid][$pos]['origin'] ?? '',
+                            OriginService::label($origins[$ev['id']][$sid][$pos] ?? null, isset($manualAll[$ev['id']][$sid][$pos]), in_array($a[$pos], $turns[$ev['id']][$sid] ?? [], true)),
+                            OriginService::reason($origins[$ev['id']][$sid][$pos] ?? null, isset($manualAll[$ev['id']][$sid][$pos]), in_array($a[$pos], $turns[$ev['id']][$sid] ?? [], true))],
+                            array_combine(array_keys($a), array_keys($a)))] : []);
             }
             if (!$parts && !($lead && !$ev['svc'])) {
                 if (!$castEditor || $ev['cancelled'] || $ev['allweek']) {
@@ -656,8 +687,51 @@ class PlanService {
         return $out;
     }
 
+    /**
+     * Wer ist zur selben Zeit zweimal eingeteilt, obwohl sich beides nicht verträgt? Wochen-Einträge zählen nicht.
+     * @param array[] $events nach Beginn sortiert @return array<int,array<int,array<int,array<int,array{0:int,1:int,2:int}>>>> Termin => Dienst => Platz => andere Plätze [Termin, Dienst, Platz]
+     */
+    public function doubles(array $events, array $assign): array {
+        $combine = $this->teams->combine();
+        $list = array_values(array_filter($events, fn ($e) => !$e['cancelled'] && !$e['allweek'] && !empty($assign[$e['id']])));
+        $at = []; // Termin => Person => Plätze
+        foreach ($list as $e) {
+            foreach ($assign[$e['id']] as $sid => $a) {
+                foreach (array_key_exists($sid, $e['svc']) ? $a : [] as $pos => $u) {
+                    $at[$e['id']][$u][] = [$e['id'], $sid, $pos];
+                }
+            }
+        }
+        $out = [];
+        $hit = function (array $x, array $y) use (&$out): void {
+            $out[$x[0]][$x[1]][$x[2]][] = $y;
+            $out[$y[0]][$y[1]][$y[2]][] = $x;
+        };
+        foreach ($list as $i => $e) {
+            foreach ($at[$e['id']] ?? [] as $slots) {
+                foreach ($slots as $k => $x) {
+                    foreach (array_slice($slots, $k + 1) as $y) {
+                        if ($combine->mode($x[1], $x[2], $y[1], $y[2]) === '') {
+                            $hit($x, $y);
+                        }
+                    }
+                }
+            }
+            for ($j = $i + 1; $j < count($list) && $list[$j]['start'] < $e['end']; $j++) {
+                foreach (array_intersect_key($at[$e['id']] ?? [], $at[$list[$j]['id']] ?? []) as $u => $slots) {
+                    foreach ($slots as $x) {
+                        foreach ($at[$list[$j]['id']][$u] as $y) {
+                            $hit($x, $y);
+                        }
+                    }
+                }
+            }
+        }
+        return $out;
+    }
+
     /** Planer für einen Dienst mit Fairness-Verlauf. */
-    private function planner(array $svc, int $from, Availability $avail, PlanContext $ctx, array $history, array $turns = []): Planner {
+    private function planner(array $svc, int $from, Availability $avail, PlanContext $ctx, array $history, array $turns = [], ?array $people = null): Planner {
         $mine = fn (array $rows) => array_values(array_filter($rows, fn ($r) => (int)$r['service_id'] === $svc['id']));
         // Wochen, in denen „ganze Woche“ gilt
         $svc['weeks'] = [];
@@ -666,7 +740,7 @@ class PlanService {
                 $svc['weeks'][$this->weekKey($m['start'])] = true;
             }
         }
-        $p = new Planner($svc, $this->teams->activeMembers($svc['id']), $this->store->pairs($svc['id']), $avail, $ctx, $this->settings->timezone(), $this->store->teams($svc['id']));
+        $p = new Planner($svc, $people ?? $this->teams->activeMembers($svc['id']), $this->store->pairs($svc['id']), $avail, $ctx, $this->settings->timezone(), $this->store->teams($svc['id']));
         $p->addHistory($mine($history));
         $p->addTurns($mine($turns));
         return $p;
@@ -728,7 +802,7 @@ class PlanService {
         // laufende Wochen-Einträge stehen schon in $events – nicht doppelt zählen
         $history = array_values(array_filter($this->store->history($from, $from - self::HISTORY_DAYS * 86400), fn ($r) => !isset($inPlan[(int)$r['event_id']])));
         foreach ($history as $r) {
-            $ctx->record((string)$r['uid'], (int)$r['start_ts'], !empty($r['allweek']));
+            $ctx->record((string)$r['uid'], (int)$r['start_ts'], !empty($r['allweek']), (int)$r['service_id']);
         }
         foreach ($events as $ev) {
             if ($ev['cancelled']) {
@@ -746,7 +820,7 @@ class PlanService {
                 if (!$mine) {
                     // nicht gewählter Termin: bleibt wie er ist (belegt und zählt)
                     foreach ($a as $pos => $u) {
-                        $ctx->record($u, $ev['start'], $ev['allweek']);
+                        $ctx->record($u, $ev['start'], $ev['allweek'], $sid);
                         $history[] = ['uid' => $u, 'service_id' => $sid, 'position' => $pos, 'start_ts' => $ev['start'], 'end_ts' => $ev['end'], 'event_id' => $ev['id']];
                     }
                     $ctx->addBusy($ev['start'], $ev['end'], $a, $ev['allweek'], $ev['id'], $sid);
@@ -763,10 +837,7 @@ class PlanService {
                 if (isset($planSet[$sid]) && !$published) {
                     $fixed = array_intersect_key($a, $manual[$ev['id']][$sid] ?? []);
                     $writes[] = function () use ($ev, $sid, $fixed): void {
-                        $this->store->clearAssignments($ev['id'], $sid);
-                        foreach ($fixed as $pos => $u) {
-                            $this->store->setAssignment($ev['id'], $sid, $pos, $u, true);
-                        }
+                        $this->store->clearAssignments($ev['id'], $sid, array_keys($fixed));
                     };
                     $keptManual += count($fixed);
                     if ($fixed) {
@@ -780,7 +851,7 @@ class PlanService {
                     $kept++;
                 }
                 foreach ($a as $pos => $u) {
-                    $ctx->record($u, $ev['start'], $ev['allweek']);
+                    $ctx->record($u, $ev['start'], $ev['allweek'], $sid);
                     $history[] = ['uid' => $u, 'service_id' => $sid, 'position' => $pos, 'start_ts' => $ev['start'], 'end_ts' => $ev['end'], 'event_id' => $ev['id']];
                 }
                 $ctx->addBusy($ev['start'], $ev['end'], $a, $ev['allweek'], $ev['id'], $sid);
@@ -872,11 +943,17 @@ class PlanService {
                 }
             }
             $r = $planners[$sid]->planEvent($ev, $group, $fixed + $inherit);
-            $writes[] = function () use ($group, $sid, $r, $fixed): void {
+            $writes[] = function () use ($group, $sid, $svc, $r, $fixed, $fixedOf): void {
                 foreach ($group as $g) {
                     $this->store->setTurn($g['id'], $sid, $r['due']);
                     foreach ($r['assign'] as $pos => $uid) {
-                        $this->store->setAssignment($g['id'], $sid, $pos, $uid, isset($fixed[$pos]) && $fixed[$pos] === $uid);
+                        if (($fixedOf[$g['id'] . '|' . $sid][$pos] ?? null) === $uid) {
+                            continue; // von Hand gesetzt, steht noch da
+                        }
+                        $hand = isset($fixed[$pos]) && $fixed[$pos] === $uid;
+                        [$origin, $reason] = isset($r['why'][$pos]) ? $this->why($svc, $r['why'][$pos])
+                            : ($hand ? ['hand', 'Wie an einem anderen Termin dieser Woche von Hand gesetzt.'] : ['week', 'War in dieser Woche schon eingeteilt.']);
+                        $this->store->setAssignment($g['id'], $sid, $pos, $uid, $hand, $origin, $reason);
                     }
                 }
             };
@@ -952,22 +1029,27 @@ class PlanService {
         $history = $this->store->history($ev['start'] + 120 * 86400, $ev['start'] - self::HISTORY_DAYS * 86400);
         foreach ($history as $r) {
             if (!in_array((int)$r['event_id'], $gids, true)) {
-                $ctx->record((string)$r['uid'], (int)$r['start_ts'], !empty($r['allweek']));
+                $ctx->record((string)$r['uid'], (int)$r['start_ts'], !empty($r['allweek']), (int)$r['service_id']);
             }
         }
         $avail = $this->availability(TeamService::uids($this->teams->members($sid)), $gFrom, $gTo);
         $turns = $this->store->turns($gTo, $ev['start'] - self::HISTORY_DAYS * 86400);
         $planner = $this->planner($svc, $ev['start'], $avail, $ctx,
             array_values(array_filter($history, fn ($r) => !in_array((int)$r['event_id'], $gids, true) && (int)$r['start_ts'] < $ev['start'])),
-            array_values(array_filter($turns, fn ($r) => !in_array((int)$r['event_id'], $gids, true))));
+            array_values(array_filter($turns, fn ($r) => !in_array((int)$r['event_id'], $gids, true))), $this->teams->usableMembers($sid));
         $own = array_values(array_unique(array_column(array_filter($turns, fn ($r) => (int)$r['event_id'] === $eventId && (int)$r['service_id'] === $sid), 'uid')));
         $members = $this->teams->members($sid);
         $list = $planner->candidates($ev, $pos, $current, $this->name(), $group, $own ?: null);
         foreach ($list as &$c) {
             $c['name'] = $members[$c['uid']]['name'] ?? $c['uid'];
             $c['experienced'] = $members[$c['uid']]['experienced'] ?? false;
+            $c['reserve'] = ($members[$c['uid']]['reserve'] ?? null) !== null;
+            $c['onlyReserve'] = $c['reserve'] && !$members[$c['uid']]['active'];
             unset($c['score']);
         }
+        unset($c);
+        // „nur Reserve“ hinter die regulären Mitglieder, die können
+        usort($list, fn ($a, $b) => [$a['available'] && !$a['violations'] ? 0 : 1, $a['onlyReserve'] ? 1 : 0] <=> [$b['available'] && !$b['violations'] ? 0 : 1, $b['onlyReserve'] ? 1 : 0]);
         return $list;
     }
 

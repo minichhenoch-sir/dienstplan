@@ -423,7 +423,7 @@
 			const t = Date.now()
 			try {
 				const r = await api('POST', '/plan/propose', { from, to, services, keepManual, includePublished, order, events: weeks.slice(i, i + size).flat(), later: weeks.slice(i + size).flat() })
-				for (const k in total) total[k] += r[k] || 0
+				for (const k of Object.keys(total)) total[k] += r[k] || 0
 				i += size
 				tries = 0
 				const ms = Date.now() - t
@@ -439,6 +439,9 @@
 				await wait(2000 * tries)
 			}
 		}
+		card.note('Überschneidungen werden geprüft …')
+		// Wer dran wäre, aber zur selben Zeit anderswo steht, tauscht mit dem Nächsten – die Liste zeigt danach die Übersicht
+		try { total.cases = (await api('POST', '/plan/resolve', { from, to, services })).cases } catch (e) { toast('Überschneidungen konnten nicht geprüft werden: ' + e.message, true) }
 		card.finish(total.unpublished ? 'Kalender werden abgeglichen …' : 'Fertig')
 		if (total.unpublished) await api('POST', '/plan/finish').catch(() => {}) // sonst holt es der regelmäßige Kalenderabgleich nach
 		return total
@@ -501,7 +504,7 @@
 	}
 
 	const TABS = [['cal', 'Kalender', ICON.cal], ['list', 'Liste', ICON.list], ['me', 'Meine', ICON.me], ['req', 'Anfragen', ICON.req], ['more', 'Mehr', ICON.more]]
-	function reqCount() { return B ? B.swaps.incoming.length + B.swaps.openSlots.filter((s) => !(s.problems || []).length).length : 0 }
+	function reqCount() { return B ? B.swaps.incoming.length + B.swaps.all.filter((s) => s.kind === 'open' && s.status === 'open' && s.to && s.to !== me() && !s.toCanAnswer).length + B.swaps.openSlots.filter((s) => !(s.problems || []).length).length : 0 }
 
 	function renderTop() {
 		if (!topEl) return
@@ -2083,7 +2086,8 @@
 		out.push(card('An mich', sw.incoming.map((s) => h('li', { class: 'dp-req' },
 			h('div', { class: 'dp-grow' }, h('strong', {}, s.fromName), s.kind === 'trade'
 				? ` möchte tauschen: Du übernimmst „${s.label}“ am ${whenTxt(s.event)}, dafür übernimmt ${s.fromName} deinen Dienst „${s.otherLabel}“ am ${whenTxt(s.otherEvent)}.`
-				: ` fragt: Übernimmst du „${s.label}“ am ${whenTxt(s.event)}?`, s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
+				: s.kind === 'open' ? ` kann nicht. Du bist Reserve: Übernimmst du „${s.label}“ am ${whenTxt(s.event)}?`
+					: ` fragt: Übernimmst du „${s.label}“ am ${whenTxt(s.event)}?`, s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
 			h('div', { class: 'dp-row' }, btn('Ablehnen', () => act(() => api('POST', `/swaps/${s.id}/answer`, { accept: false }), 'Abgelehnt'), 'is-small'),
 				btn('Annehmen', () => act(() => api('POST', `/swaps/${s.id}/answer`, { accept: true }), 'Übernommen'), 'is-small is-primary')))), 'Keine offenen Anfragen.'))
 		out.push(card('Ersatz gesucht', sw.openSlots.map((s) => {
@@ -2093,13 +2097,20 @@
 			blocked ? null : btn('Übernehmen', () => act(() => api('POST', `/swaps/${s.id}/take`, {}), 'Dienst übernommen'), 'is-small is-primary'))
 		}), 'Zurzeit wird in deinen Diensten kein Ersatz gesucht.'))
 		out.push(card('Von mir', sw.outgoing.map((s) => h('li', { class: 'dp-req' }, h('div', { class: 'dp-grow' }, s.kind === 'open'
-			? `Du hast „${s.label}“ am ${whenTxt(s.event)} abgegeben – Ersatz wird gesucht.`
+			? `Du hast „${s.label}“ am ${whenTxt(s.event)} abgegeben – ${s.to ? `gefragt ist ${s.toName} (Reserve)` : 'Ersatz wird gesucht'}.`
 			: `Anfrage an ${s.toName}: „${s.label}“ am ${whenTxt(s.event)}${s.kind === 'trade' ? ' (Tausch gegen „' + s.otherLabel + '“ am ' + whenTxt(s.otherEvent) + ')' : ''} – wartet.`, s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
 		btn('Zurückziehen', () => act(() => api('POST', `/swaps/${s.id}/cancel`, {}), 'Zurückgezogen'), 'is-small'))), 'Keine eigenen Anfragen.'))
 		if (isManager()) {
+			// Reserve gefragt: Verantwortliche tragen die Antwort ein, wenn die Person es nicht selbst kann
+			const asked = sw.all.filter((s) => s.kind === 'open' && s.status === 'open' && s.to)
+			if (asked.length) out.unshift(card('Reserve ist gefragt', asked.map((s) => h('li', { class: 'dp-req' },
+				h('div', { class: 'dp-grow' }, h('strong', {}, s.toName), ` für „${s.label}“ am ${whenTxt(s.event)} (abgegeben von ${s.fromName})`,
+					h('div', { class: s.toCanAnswer ? 'dp-hint' : 'dp-warn-text' }, s.toCanAnswer ? 'Wartet auf die Antwort. Du kannst sie auch selbst eintragen, z. B. nach einem Anruf.' : 'Kann nicht selbst antworten (kein Zugang). Bitte fragen und die Antwort hier eintragen.')),
+				h('div', { class: 'dp-row' }, btn('Kann nicht – Nächsten fragen', () => act(() => api('POST', `/swaps/${s.id}/answer`, { accept: false }), 'Der Nächste wird gefragt'), 'is-small'),
+					btn('Hat zugesagt', () => act(() => api('POST', `/swaps/${s.id}/answer`, { accept: true }), `${s.toName} ist eingetragen`), 'is-small is-primary')))), ''))
 			out.push(card('Verlauf (14 Tage, deine Dienste)', sw.all.map((s) => h('li', {}, h('span', { class: 'dp-tag ' + (s.status === 'done' ? 'dp-tag-ok' : s.status === 'open' ? 'dp-tag-open' : 'dp-tag-off') }, STATUS[s.status] || s.status),
 				h('span', { class: 'dp-grow' }, ' ', s.kind === 'open' ? `${s.fromName} hat „${s.label}“ am ${whenTxt(s.event)} abgegeben` : `${s.fromName} → ${s.toName}: „${s.label}“ am ${whenTxt(s.event)}`,
-					s.status === 'done' && s.kind === 'open' ? ` – übernommen von ${s.decidedByName}` : '', s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
+					s.status === 'done' && s.kind === 'open' ? ` – übernommen von ${s.decidedByName}${s.to ? ' (Reserve)' : ''}` : '', s.note ? h('div', { class: 'dp-quote' }, s.note) : null),
 				s.status === 'open' ? btn('Zurückziehen', () => act(() => api('POST', `/swaps/${s.id}/cancel`, {}), 'Zurückgezogen'), 'is-small is-ghost') : null)), 'Nichts in den letzten 14 Tagen.'))
 		}
 		return out
@@ -2114,8 +2125,8 @@
 		const send = async (b, msg) => { const r = await act(() => api('POST', '/swaps', Object.assign({ eventId: ev.id, serviceId: sid, position: p, note: note.value }, b)), msg); if (r) closeSheet() }
 		body.querySelector('.dp-sheet-body').dpFill(
 			field('Nachricht', note, 'is-wide'),
-			h('button', { class: 'dp-big', onclick: async () => { if (await ask('Dienst abgeben?', `Der Platz wird frei. Alle aus „${(svcById(sid) || {}).name}“, die passen, werden benachrichtigt und können ihn übernehmen.`, 'Abgeben', true)) send({ kind: 'open' }, 'Dienst abgegeben – Ersatz wird gesucht') } },
-				h('strong', {}, '✋ Ich kann nicht – Dienst abgeben'), h('span', {}, 'Alle Passenden sehen „Ersatz gesucht“')),
+			h('button', { class: 'dp-big', onclick: async () => { if (await ask('Dienst abgeben?', `Der Platz wird frei. Hat „${(svcById(sid) || {}).name}“ eine Reserveliste, wird sie der Reihe nach gefragt. Sonst werden alle benachrichtigt, die passen.`, 'Abgeben', true)) send({ kind: 'open' }, 'Dienst abgegeben – Ersatz wird gesucht') } },
+				h('strong', {}, '✋ Ich kann nicht – Dienst abgeben'), h('span', {}, 'Die Reserve wird gefragt, sonst alle Passenden')),
 			h('div', { class: 'dp-sub' }, 'Oder jemanden direkt fragen'),
 			options.length ? h('ul', { class: 'dp-list' }, ...options.map((o) => {
 				if (o.problems.length) return h('li', { class: 'is-muted' }, h('span', { class: 'dp-grow' }, o.name), h('small', {}, o.problems[0]))
@@ -2138,18 +2149,28 @@
 				if (onBack) { busy(true); try { await api('POST', '/assign', { eventId: ev.id, serviceId: sid, position: p, uid, week }); toast(msg) } catch (e) { toast(e.message, true) } finally { busy(false) } onBack(); return }
 				const r = await act(() => api('POST', '/assign', { eventId: ev.id, serviceId: sid, position: p, uid, week }), msg); if (r) closeSheet()
 			}
+			const part = (ev.parts || []).find((x) => x.service === sid) || {}
+			const why = current && (part.why || {})[p]
+			const reserve = ((svcById(sid) || {}).members || []).some((m) => m.reserve !== null && m.reserve !== undefined && m.uid !== current)
+			const giveUp = async () => {
+				if (!await ask(`${nameOf(current)} kann nicht?`, (reserve ? 'Der Platz wird frei und die Reserve der Reihe nach gefragt. Eingetragen wird erst, wer zusagt.' : 'Der Platz wird frei. Alle, die passen, werden benachrichtigt und können übernehmen.') + (weekCount > 1 ? ` Gilt für alle ${weekCount} Termine dieser Woche.` : ''), reserve ? 'Reserve fragen' : 'Ersatz suchen')) { if (onBack) onBack(); return }
+				if (onBack) { busy(true); try { await api('POST', '/swaps', { eventId: ev.id, serviceId: sid, position: p, kind: 'open' }); toast(reserve ? 'Reserve wird gefragt' : 'Ersatz wird gesucht') } catch (e) { toast(e.message, true) } finally { busy(false) } onBack(); return }
+				await act(() => api('POST', '/swaps', { eventId: ev.id, serviceId: sid, position: p, kind: 'open' }), reserve ? 'Reserve wird gefragt' : 'Ersatz wird gesucht')
+			}
 			const weekBox = weekCount > 1 ? h('input', { type: 'checkbox', checked: week }) : null
 			if (weekBox) weekBox.addEventListener('change', () => load(weekBox.checked))
 			sb.dpFill(
 				onBack ? h('button', { class: 'dp-link dp-back', onclick: () => onBack() }, '‹ Zurück zur Übersicht') : null,
 				weekBox ? h('label', { class: 'dp-switch dp-weekscope' }, weekBox, h('span', {}, `Für alle ${weekCount} Termine dieser Woche`)) : null,
 				weekBox ? h('p', { class: 'dp-hint dp-switch-hint' }, week ? 'Die Auswahl gilt für die ganze Woche.' : 'Ohne Haken ändert sich nur dieser Termin – die übrigen Termine der Woche bleiben, wie sie sind.') : null,
+				why ? h('p', { class: 'dp-hint' }, h('b', {}, `${nameOf(current)} – ${why[1]}. `), why[2]) : null,
+				current && part.published && !ev.cancelled ? h('button', { class: 'dp-big', onclick: giveUp }, h('strong', {}, `✋ ${nameOf(current)} kann nicht`), h('span', {}, reserve ? 'Reserve der Reihe nach fragen' : 'Ersatz suchen: alle Passenden fragen')) : null,
 				current ? h('button', { class: 'dp-big', onclick: () => set('') }, h('strong', {}, 'Platz leeren'), h('span', {}, 'derzeit: ' + nameOf(current))) : null,
 				candidates.length ? null : h('p', { class: 'dp-hint' }, 'Dieser Dienst hat noch keine Mitglieder (Mehr → Dienste).'),
 				h('ul', { class: 'dp-list dp-pick' }, ...candidates.filter((c) => c.uid !== current).map((c) => {
 					const bad = !c.available || c.violations.length
 					return h('li', { class: bad ? 'is-muted is-warn' : '' }, h('button', { class: 'dp-pick-btn', onclick: () => set(c.uid) },
-						h('span', { class: 'dp-grow' }, c.name, c.experienced ? '' : h('em', {}, ' (Neuling)'), (c.also || []).length ? h('em', {}, ` (auch ${c.also.map((q) => posName(sid, q)).join(', ')})`) : null),
+						h('span', { class: 'dp-grow' }, c.name, c.experienced ? '' : h('em', {}, ' (Neuling)'), c.reserve ? h('em', {}, c.onlyReserve ? ' (nur Reserve)' : ' (Reserve)') : null, (c.also || []).length ? h('em', {}, ` (auch ${c.also.map((q) => posName(sid, q)).join(', ')})`) : null),
 						h('small', {}, !c.available ? '⚠ ' + (c.reason || 'kann nicht') : (c.violations.length ? '⚠ ' + c.violations[0] : (c.due ? 'laut Reihenfolge dran · ' : '') + `bisher ${c.count} Dienst${c.count === 1 ? '' : 'e'}`))))
 				})))
 		}
@@ -2390,7 +2411,7 @@
 		const posOn = (sid, pos) => { if (kindsOf(svcById(sid)).length < 2) return true; const any = [...posSel].some((k) => +k.split(':')[0] === +sid); return !any || posSel.has(sid + ':' + pos) }
 		const posList = (p) => (svcById(p.service) || { positions: [] }).positions.map((_, i) => i + 1).filter((pos) => posOn(p.service, pos))
 		let events = []
-		const reopen = async () => { await planOverview(from, to, sids, null); refresh(true) }
+		const reopen = async () => { await planOverview(from, to, sids, result); refresh(true) }
 		const load = async () => {
 			busy(true)
 			try { events = (await api('GET', `/events?from=${from}&to=${to}`)).events } catch (e) { toast(e.message, true); closeSheet(); return false } finally { busy(false) }
@@ -2408,7 +2429,7 @@
 			const el = h('button', {
 				class: 'dp-ovs' + (uid ? '' : ' is-open') + (manual ? ' is-manual' : '') + (uid === me() ? ' is-me' : ''),
 				style: { '--dp-svc': slotColor(p.service, pos) }, draggable: 'true',
-				title: `${s.name}${role !== s.name ? ' · ' + role : ''}: ${uid ? nameOf(uid) : 'offen'}${manual ? ' (von Hand gesetzt)' : ''} – antippen: Termin öffnen, ziehen: tauschen`,
+				title: `${s.name}${role !== s.name ? ' · ' + role : ''}: ${uid ? nameOf(uid) : 'offen'}${(p.why || {})[pos] ? ' – ' + p.why[pos][1] + (p.why[pos][2] ? ': ' + p.why[pos][2] : '') : manual ? ' (von Hand gesetzt)' : ''} – antippen: Termin öffnen, ziehen: tauschen`,
 				onclick: (e) => { e.stopPropagation(); openEv(ev) },
 			}, h('span', { class: 'r' }, role), h('span', { class: 'n' }, uid ? nameOf(uid) : 'offen'), manual ? h('span', { class: 'lk', 'aria-label': 'von Hand' }, '🔒') : null)
 			el.addEventListener('dragstart', (e) => { dragSrc = { ev, sid: p.service, pos, uid }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', uid || ''); el.classList.add('is-drag') })
@@ -2472,6 +2493,67 @@
 					isLead() ? btn('Termin bearbeiten', () => eventSheet(ev), 'is-small') : null))
 			sheetBack(back)
 		}
+		/** Überschneidungen nach dem Vorschlag: was getauscht wurde – ändern oder zurücknehmen */
+		const casesEl = () => {
+			const list = (result && result.cases) || []
+			if (!list.length) return null
+			const n = (t) => list.filter((c) => c.type === t).length
+			const at = (ts, week) => (week ? 'Woche ab ' : '') + fmtDay(ts)
+			const row = (c) => {
+				const ev = events.find((x) => x.id === c.event)
+				const text = c.type === 'swap' ? [h('b', {}, c.name), ` wäre für „${c.label}“ dran, hat da aber „${c.other}“. `, h('b', {}, 'Getauscht'), `: ${c.with} übernimmt hier, ${c.name} dafür ${c.toWeek ? 'die ' : 'am '}${at(c.toStart, c.toWeek)}`]
+					: c.type === 'sub' ? [h('b', {}, c.name), ` wäre für „${c.label}“ dran, hat da aber „${c.other}“. `, h('b', {}, 'Kein Tausch möglich'), c.sub ? `, eingesprungen ist ${c.sub}.` : ', der Platz ist offen.']
+						: [h('b', {}, c.name), ` steht zur selben Zeit bei „${c.label}“ und „${c.other}“ `, h('b', {}, '– bitte entscheiden.'), ' Von Hand Gesetztes und Freigegebenes ändert die App nicht.']
+				return h('li', { class: 'dp-case' + (c.undone ? ' is-muted' : '') }, h('span', { class: 'dp-tag ' + (c.type === 'swap' ? 'dp-tag-ok' : 'dp-tag-open') }, at(c.start, c.week)), h('span', { class: 'dp-grow' }, ...text, c.undone ? ' (zurückgenommen)' : ''),
+					h('span', { class: 'dp-row' }, c.type === 'swap' && !c.undone ? btn('Zurücknehmen', async () => {
+						// spätere Tausche, die dieselben Plätze noch einmal geändert haben, gehören dazu
+						const chain = [c], hits = (x) => chain.some((y) => y.service === x.service && y.changes.some((a) => x.changes.some((b) => a.position === b.position && a.events[0] === b.events[0])))
+						for (const x of list.slice(list.indexOf(c) + 1)) if (x.type === 'swap' && !x.undone && hits(x)) chain.push(x)
+						if (chain.length > 1) {
+							const yes = await ask('Tausch zurücknehmen?', `Darauf ${chain.length === 2 ? 'baut ein weiterer Tausch' : `bauen ${chain.length - 1} weitere Tausche`} auf (${chain.slice(1).map((x) => fmtDay(x.start) + ' ' + x.name).join(', ')}). Sie werden mit zurückgenommen.`, 'Alle zurücknehmen')
+							if (!yes) { back(); return }
+						}
+						busy(true)
+						try { for (const x of chain.reverse()) { await api('POST', '/plan/resolve/undo', { serviceId: x.service, changes: x.changes }); x.undone = true } toast(chain.length > 1 ? `${chain.length} Tausche zurückgenommen` : 'Tausch zurückgenommen') } catch (e) { toast(e.message, true) } finally { busy(false) }
+						back()
+					}, 'is-small is-ghost') : null, ev ? btn('Ändern', () => openEv(ev), 'is-small') : null))
+			}
+			const head = [[n('swap'), 'getauscht'], [n('sub'), 'mit Ersatz'], [n('open'), 'zu entscheiden']].filter(([x]) => x).map(([x, t]) => `${x} ${t}`).join(', ')
+			return h('details', { class: 'dp-ov-warns dp-ov-cases', open: list.length <= 8 || n('open') > 0 }, h('summary', {}, `Überschneidungen (${head})`),
+				h('ul', { class: 'dp-list' }, ...list.map(row)))
+		}
+		/** Verteilung je Platz: kleinste und größte Zahl unter allen, die ihn übernehmen können */
+		const spread = (rows) => {
+			const out = []
+			for (const id of sel) {
+				const s = svcById(id); if (!s) continue
+				for (const k of kindsOf(s)) {
+					if (!posOn(id, k.slots[0])) continue
+					const pool = (s.members || []).filter((m) => m.active && (!(m.allowed || []).length || k.slots.some((q) => m.allowed.includes(q))))
+					const got = Object.fromEntries(pool.map((m) => [m.uid, new Set()])), units = new Set()
+					let week = s.period === 'week'
+					for (const ev of rows) for (const p of ev.parts || []) if (p.service === id) {
+						week = week || p.week
+						const u = p.week ? mondayOf(parts(ev.start).iso) : ev.id
+						units.add(u)
+						for (const q of k.slots) { const who = assignOf(p)[q]; if (got[who]) got[who].add(u) }
+					}
+					if (!units.size || !pool.length) continue
+					// wer überwiegend andere Plätze übernimmt, zählt bei der Verteilung dieses Platzes nicht mit
+					const list = pool.map((m) => ({ name: m.name, n: got[m.uid].size, only: (m.allowed || []).length > 0 && m.allowed.every((q) => k.slots.includes(q)) }))
+					const fair = list.filter((x) => x.n || x.only)
+					if (!fair.length) continue
+					const lo = Math.min(...fair.map((x) => x.n)), hi = Math.max(...fair.map((x) => x.n))
+					out.push({ name: kindsOf(s).length > 1 ? `${s.name} · ${k.name}` : s.name, lo, hi, n: fair.length, seats: k.slots.length, units: units.size, week, most: fair.filter((x) => x.n === hi).map((x) => x.name), least: fair.filter((x) => x.n === lo).map((x) => x.name),
+						uneven: hi - lo > Math.max(2, hi / 3), tight: units.size > 3 && fair.length < 3 * k.slots.length && fair.length > 0 })
+				}
+			}
+			return out
+		}
+		const spreadEl = (list) => !list.length ? null : h('details', { class: 'dp-ov-warns dp-ov-spread', open: list.some((x) => x.uneven || x.tight) }, h('summary', {}, 'Wie oft ist jeder dran?'),
+			h('ul', { class: 'dp-list' }, ...list.map((x) => h('li', {}, h('span', { class: 'dp-grow' }, h('b', {}, x.name + ': '), x.lo === x.hi ? `jeder ${x.hi}-mal` : `${x.lo}- bis ${x.hi}-mal`, ` (${x.week ? 'Wochen' : 'Termine'}, ${peopleCount(x.n)})`,
+				x.uneven ? h('div', { class: 'dp-warn-text' }, `Am häufigsten: ${x.most.slice(0, 4).join(', ')}${x.most.length > 4 ? ' …' : ''} · am seltensten: ${x.least.slice(0, 4).join(', ')}${x.least.length > 4 ? ' …' : ''}`) : null,
+				x.tight ? h('div', { class: 'dp-hint' }, `Nur ${peopleCount(x.n)} für ${x.seats === 1 ? '1 Platz' : x.seats + ' Plätze'}: Jeder ist etwa jedes ${Math.max(1, Math.round(x.n / x.seats)) === 1 ? '' : Math.round(x.n / x.seats) + '. '}Mal dran. Seltener geht es nur mit mehr Leuten.`) : null)))))
 		const evBox = (ev) => {
 			const ps = partsSel(ev)
 			const warn = ps.some((p) => (p.warnings || []).length)
@@ -2561,6 +2643,7 @@
 			const people = Object.entries(count).sort((a, b) => b[1].total - a[1].total || nameOf(a[0]).localeCompare(nameOf(b[0])))
 			const max = Math.max(1, ...people.map(([, c]) => c.total))
 			const open = slots - filled
+			const even = spread(rows)
 			const peopleEl = h('div', { class: 'dp-ov-people' }, ...people.map(([u, c]) => h('div', { class: 'dp-ov-person' + (c.total ? '' : ' is-zero') },
 				h('span', {}, nameOf(u)),
 				h('span', { class: 'dp-ov-bar' }, ...Object.entries(c.by).map(([sid, n]) => h('i', { style: { width: (n / max * 100) + '%', background: svcColor(sid) }, title: `${(svcById(sid) || {}).name}: ${n}` }))),
@@ -2646,6 +2729,8 @@
 					h('div', {}, h('b', {}, manualN), h('span', {}, '🔒 von Hand'))),
 				warns.length ? h('details', { class: 'dp-ov-warns', open: warns.length <= 4 }, h('summary', {}, `Hinweise / Probleme (${warns.length})`),
 					h('ul', { class: 'dp-ov-warn' }, ...warns.map((w) => h('li', {}, w.text)))) : null,
+				casesEl(),
+				spreadEl(even),
 				placeChips(),
 				h('div', { class: 'dp-seg dp-ov-tabs' }, ...[['cal', 'Kalender'], ['weeks', 'Wochen × Personen'], ['list', 'Liste']].map(([id, l]) =>
 					h('button', { class: tab() === id ? 'is-active' : '', onclick: () => { ui.ovTab = id; saveUi(); draw() } }, l))),
@@ -2660,7 +2745,9 @@
 					btn('Schließen', () => { closeSheet(); refresh(true) }),
 					btn('🖨 Drucken', () => { closeSheet(); printOpen(from, to, true, sids.length === 1 ? sids[0] : null, null, [...posSel].join(',')) }, '', { offlineOk: false }),
 					drafts ? btn(`Freigeben …`, async () => {
-						const how = await askPublish(`${drafts} Entwurfsteil(e) vom ${fmtIso(from)} bis ${fmtIso(to)} freigeben? Danach sehen alle den Plan.`)
+						const bad = even.filter((x) => x.uneven)
+						const how = await askPublish(`${drafts} Entwurfsteil(e) vom ${fmtIso(from)} bis ${fmtIso(to)} freigeben? Danach sehen alle den Plan.`
+							+ (bad.length ? ` Achtung, ungleich verteilt: ${bad.map((x) => `${x.name} ${x.lo}- bis ${x.hi}-mal`).join(', ')}.` : '') + (warns.length ? ` Es gibt noch ${warns.length} ${warns.length === 1 ? 'Hinweis' : 'Hinweise'}.` : ''))
 						if (!how) { planOverview(from, to, sids, result); return }
 						const r = await act(() => api('POST', '/plan/publish', { from, to, services: sids, notify: how === 'send' }))
 						if (r) toast(publishedMsg(r), !!(r.failed || []).length)
@@ -2735,6 +2822,25 @@
 	}
 
 	// ---- Dienste verwalten
+	/** Reserveliste: wer der Reihe nach gefragt wird, wenn jemand nicht kann */
+	function reserveCard(s) {
+		const list = s.members.filter((m) => m.reserve !== null && m.reserve !== undefined).sort((a, b) => a.reserve - b.reserve)
+		const save = (uids, ok) => act(() => api('POST', '/members/reserve', { serviceId: s.id, uids }), ok)
+		const uids = list.map((m) => m.uid)
+		const move = (i, d) => { const u = uids.slice(); [u[i], u[i + d]] = [u[i + d], u[i]]; save(u, 'Reihenfolge gespeichert') }
+		const rest = s.members.filter((m) => !uids.includes(m.uid))
+		const pick = h('select', {}, h('option', { value: '' }, 'Mitglied wählen …'), ...rest.map((m) => h('option', { value: m.uid }, m.name)))
+		pick.addEventListener('change', () => { if (pick.value) save([...uids, pick.value], 'Steht jetzt auf der Reserveliste') })
+		return h('section', { class: 'dp-card' }, h('h3', {}, `Reserveliste (${list.length})`),
+			h('p', { class: 'dp-hint' }, 'Gibt jemand seinen Dienst ab, wird der Erste gefragt, der kann. Sagt er ab, der Nächste. Eingetragen wird erst nach der Zusage. Kann niemand, sehen es alle Passenden.'),
+			list.length ? h('ul', { class: 'dp-list' }, ...list.map((m, i) => h('li', {}, h('span', { class: 'dp-turnus' }, h('span', { class: 'dp-turn-n' }, (i + 1) + '.'),
+				h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Früher fragen', disabled: !online || i === 0, onclick: () => move(i, -1) }, '▲'),
+				h('button', { type: 'button', class: 'dp-icon-btn', 'aria-label': 'Später fragen', disabled: !online || i === list.length - 1, onclick: () => move(i, 1) }, '▼')),
+			h('span', { class: 'dp-grow' }, h('strong', {}, m.name), h('div', { class: 'dp-hint' }, (m.active ? 'dient auch regulär' : 'nur Reserve') + (m.external && !(m.login && m.hasPassword && !m.loginOff) ? ' · ohne Zugang: Verantwortliche fragen und tragen die Antwort ein' : ''))),
+			btn('Entfernen', () => save(uids.filter((u) => u !== m.uid), 'Von der Reserveliste genommen'), 'is-small is-ghost')))) : h('p', { class: 'dp-hint' }, 'Noch niemand. Ohne Reserveliste werden gleich alle Passenden gefragt.'),
+			online ? h('div', { class: 'dp-form' }, field('Mitglied auf die Liste', pick, 'is-wide'), h('div', { class: 'dp-field is-wide' }, h('span', {}, 'Oder jemand anderes, nur als Reserve'), userSearch((u) => { if (!uids.includes(u.uid)) save([...uids, u.uid], u.name + ' ist jetzt Reserve') }, 'Name suchen …', true))) : null)
+	}
+
 	function moreServices() {
 		const list = isLead() ? services() : managedSvcs()
 		if (ui.svcEdit === null || !list.find((s) => s.id === ui.svcEdit)) ui.svcEdit = list.length ? list[0].id : null
@@ -2805,9 +2911,16 @@
 	}
 
 	// ---- Umzug auf eine andere Nextcloud (nur Admins)
-	async function transferDownload(prefix = 'dienstplan-umzug') {
-		const data = await api('GET', '/transfer')
-		const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }))
+	/** Datei zum Lesen und Einlesen: Listen mit einem Eintrag je Zeile */
+	const transferText = (data) => '{\n' + Object.entries(data).map(([k, v]) => {
+		const rows = (l, pad) => '[\n' + l.map((x) => pad + '\t' + JSON.stringify(x)).join(',\n') + '\n' + pad + ']'
+		if (Array.isArray(v) && v.length) return `${JSON.stringify(k)}: ${rows(v, '')}`
+		if (k === 'tables') return `"tables": {\n${Object.entries(v).map(([t, l]) => `\t${JSON.stringify(t)}: ${l.length ? rows(l, '\t') : '[]'}`).join(',\n')}\n}`
+		return `${JSON.stringify(k)}: ${JSON.stringify(v)}`
+	}).join(',\n') + '\n}\n'
+	async function transferDownload(prefix = 'dienstplan-umzug', secrets = true) {
+		const data = await api('GET', '/transfer?secrets=' + (secrets ? 1 : 0))
+		const url = URL.createObjectURL(new Blob([transferText(data)], { type: 'application/json' }))
 		const a = h('a', { href: url, download: `${prefix}-${todayIso()}.json` })
 		document.body.append(a); a.click(); a.remove()
 		setTimeout(() => URL.revokeObjectURL(url), 60000)
@@ -2823,12 +2936,14 @@
 			try { data = JSON.parse(await f.text()) } catch (e) { toast('Die Datei lässt sich nicht lesen.', true); return }
 			transferSheet(data)
 		})
-		return h('section', { class: 'dp-card' }, h('h3', {}, 'Umzug auf eine andere Nextcloud'),
-			h('p', { class: 'dp-hint' }, 'Schreibt den ganzen Dienstplan in eine Datei: Dienste, Mitglieder, Regeln, Termine, Einteilungen, Abwesenheiten, Tauschanfragen, „Wer dient?“, Personen ohne Konto mit ihren Zugängen und alle Einstellungen. Auf der anderen Nextcloud den Dienstplan installieren und die Datei hier einlesen.'),
-			h('p', { class: 'dp-hint' }, 'Die Datei enthält persönliche Daten und Zugänge (z. B. für SMS). Bitte sicher aufbewahren und nach dem Umzug löschen.'),
+		const run = async (prefix, secrets) => { busy(true); try { const d = await transferDownload(prefix, secrets); toast(`Exportiert: ${d.counts.dp_services} Dienste, ${d.counts.dp_events} Termine, ${d.counts.dp_assign} Einteilungen`) } catch (e) { toast(e.message, true) } finally { busy(false) } }
+		return h('section', { class: 'dp-card' }, h('h3', {}, 'Exportieren und einlesen'),
+			h('p', { class: 'dp-hint' }, 'Schreibt den ganzen Dienstplan in eine Datei. Oben steht zum Lesen, wer wann eingeteilt ist, woher das kommt (von Hand, Reihenfolge, Ersatz, Tausch, Reserve) und warum. Eine andere Nextcloud mit dem Dienstplan kann dieselbe Datei einlesen.'),
+			h('p', { class: 'dp-hint' }, h('b', {}, 'Mit Zugängen: '), 'für den Umzug. Enthält auch Passwörter (verschlüsselt) und SMS-Zugänge, bitte sicher aufbewahren. ', h('b', {}, 'Ohne Zugänge: '), 'zum Nachsehen oder Weitergeben. Namen, E-Mail-Adressen und Handynummern stehen trotzdem darin.'),
 			h('div', { class: 'dp-row-end' }, file,
 				btn('Datei einlesen …', () => file.click(), '', { offlineOk: false }),
-				btn('Alles exportieren', async () => { busy(true); try { const d = await transferDownload(); toast(`Exportiert: ${d.counts.dp_services} Dienste, ${d.counts.dp_events} Termine, ${d.counts.dp_assign} Einteilungen`) } catch (e) { toast(e.message, true) } finally { busy(false) } }, 'is-primary', { offlineOk: false })))
+				btn('Ohne Zugänge exportieren', () => run('dienstplan-export', false), '', { offlineOk: false }),
+				btn('Alles exportieren', () => run('dienstplan-umzug', true), 'is-primary', { offlineOk: false })))
 	}
 	async function transferSheet(data) {
 		busy(true)
@@ -2863,7 +2978,9 @@
 					let r
 					try {
 						if (full) await transferDownload('dienstplan-sicherung')
-						r = await api('POST', '/transfer', { file: data, map })
+						// der Teil zum Lesen muss nicht mit hochgeladen werden
+						const { lesen, dienste, einteilungen, haeufigkeit, ...rest } = data
+						r = await api('POST', '/transfer', { file: rest, map })
 					} catch (e) { toast(e.status === 413 ? 'Die Datei ist für diesen Server zu groß (post_max_size erhöhen).' : e.message, true); return } finally { busy(false) }
 					await refresh(true)
 					openSheet('Umzug fertig',
@@ -3029,6 +3146,7 @@
 				turnus ? h('p', { class: 'dp-hint' }, 'Die Mitglieder kommen in dieser Reihenfolge dran (▲▼ zum Ändern), nach dem letzten wieder der erste. Kann jemand nicht, springt Ersatz ein und die Reihenfolge bleibt. Sie gilt auch im Druck.') : null,
 				byWeeks ? h('p', { class: 'dp-hint' }, `Rhythmus je Person: leeres Feld = Vorgabe des Dienstes (alle ${s.rhythmWeeks || 6} Wochen). Mit Datum gilt ein fester Plan ab diesem Tag (z. B. alle 6 Wochen ab 7.12.), sonst zählt der Abstand zum letzten Dienst.`) : null,
 				h('p', { class: 'dp-hint' }, 'Balken: Dienste der letzten 12 und nächsten 6 Monate (inkl. Entwürfe).' + (s.newbieRule ? ' Neulinge („erfahren“ ausgeschaltet) werden nie allein und nie nur mit anderen Neulingen eingeteilt' + (s.positions.length === 1 ? ' – bei nur einem Platz also gar nicht.' : '.') : ''))),
+			reserveCard(s),
 			teamsCard(s),
 			h('section', { class: 'dp-card' }, h('h3', {}, 'Feste Paare'),
 				h('p', { class: 'dp-hint' }, 'Einseitige Regel: Eine Person wird nur eingeteilt, wenn die andere dabei ist – die andere darf auch ohne sie dienen.'),

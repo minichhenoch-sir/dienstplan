@@ -44,7 +44,8 @@ class TransferService {
 
     // ---------------------------------------------------------------- Ausgeben
 
-    public function export(): array {
+    /** @param bool $secrets Passwörter und Zugänge (Dienstplan-Zugang, SMS-Dienst) mitnehmen */
+    public function export(bool $secrets = true): array {
         $data = ['tables' => [], 'config' => [], 'prefs' => []];
         foreach (self::TABLES as $t) {
             $data['tables'][$t] = $this->store->dump($t);
@@ -58,6 +59,17 @@ class TransferService {
             if (!in_array($p['key'], self::PREFS_SKIP, true)) {
                 $data['prefs'][] = $p;
             }
+        }
+        if (!$secrets) {
+            foreach ($data['tables']['dp_persons'] as &$r) {
+                foreach (['pw_hash' => null, 'invite_hash' => null, 'invite_until' => 0] as $c => $v) {
+                    if (array_key_exists($c, $r)) {
+                        $r[$c] = $v;
+                    }
+                }
+            }
+            unset($r);
+            $data['config'] = array_filter($data['config'], fn ($c, $k) => !$c['secret'] && !str_starts_with((string)$k, 'sms_'), ARRAY_FILTER_USE_BOTH);
         }
         // Gruppen mit ihren Mitgliedern: Gibt es die Gruppe drüben nicht, kommen die Personen trotzdem mit
         $groups = [];
@@ -78,8 +90,75 @@ class TransferService {
             }
         }
         usort($accounts, fn ($a, $b) => strnatcasecmp($a['name'], $b['name']));
-        return ['format' => self::FORMAT, 'formatVersion' => 1, 'appVersion' => $this->version(), 'created' => gmdate('c'),
+        return ['format' => self::FORMAT, 'formatVersion' => 1, 'appVersion' => $this->version(), 'created' => gmdate('c'), 'secrets' => $secrets] + $this->readable($data['tables']) + [
             'counts' => array_map('count', $data['tables']), 'accounts' => $accounts, 'groups' => $groups] + $data;
+    }
+
+    /**
+     * Der Teil der Datei zum Lesen: jeder Dienst mit seinen Regeln und jede Einteilung mit Namen, Herkunft und Grund.
+     * Beim Einlesen zählen nur die Tabellen weiter unten in der Datei.
+     */
+    private function readable(array $tables): array {
+        $tz = $this->settings->timezone();
+        $when = fn (int $ts, string $f): string => (new \DateTimeImmutable('@' . $ts))->setTimezone($tz)->format($f);
+        $events = [];
+        foreach ($tables['dp_events'] as $r) {
+            if (!(int)$r['cancelled'] && !(int)($r['removed'] ?? 0)) {
+                $events[(int)$r['id']] = $r;
+            }
+        }
+        $published = [];
+        foreach ($tables['dp_event_svc'] as $r) {
+            $published[$r['event_id'] . '|' . $r['service_id']] = (int)$r['published'] === 1;
+        }
+        $due = [];
+        foreach ($tables['dp_turns'] as $r) {
+            $due[$r['event_id'] . '|' . $r['service_id']][] = (string)$r['uid'];
+        }
+        $rows = [];
+        $sum = [];
+        foreach ($tables['dp_assign'] as $r) {
+            $ev = $events[(int)$r['event_id']] ?? null;
+            $key = $r['event_id'] . '|' . $r['service_id'];
+            $svc = $this->teams->service((int)$r['service_id']);
+            if (!$ev || !$svc || !isset($published[$key])) {
+                continue;
+            }
+            $o = ['origin' => (string)($r['origin'] ?? ''), 'reason' => (string)($r['reason'] ?? '')];
+            $hand = (int)$r['manual'] === 1;
+            $turn = in_array((string)$r['uid'], $due[$key] ?? [], true);
+            $name = $this->settings->displayName((string)$r['uid']);
+            $place = $svc['positions'][(int)$r['position'] - 1] ?? '';
+            $rows[] = [(int)$ev['start_ts'], $svc['sort'], (int)$r['position'], [
+                'datum' => $when((int)$ev['start_ts'], 'Y-m-d'), 'uhrzeit' => (int)($ev['allweek'] ?? 0) ? '' : $when((int)$ev['start_ts'], 'H:i'), 'termin' => (string)$ev['title'],
+                'dienst' => $svc['name'], 'platz' => $place, 'person' => $name, 'stand' => $published[$key] ? 'freigegeben' : 'Entwurf',
+                'herkunft' => OriginService::label($o, $hand, $turn), 'grund' => OriginService::reason($o, $hand, $turn),
+                'laut_reihenfolge_dran' => implode(', ', array_map(fn ($u) => $this->settings->displayName($u), array_filter($due[$key] ?? [], fn ($u) => $u !== ''))),
+                'eingetragen_von' => ($r['set_by'] ?? '') ? $this->settings->displayName((string)$r['set_by']) : '', 'eingetragen_am' => ($r['set_at'] ?? 0) ? $when((int)$r['set_at'], 'Y-m-d H:i') : '']];
+            $k = $svc['name'] . '|' . $place . '|' . $r['uid'];
+            $sum[$k] ??= ['dienst' => $svc['name'], 'platz' => $place, 'person' => $name, 'termine' => 0, 'wochen' => []];
+            $sum[$k]['termine']++;
+            $sum[$k]['wochen'][$when((int)$ev['start_ts'], 'o-W')] = true;
+        }
+        usort($rows, fn ($a, $b) => array_slice($a, 0, 3) <=> array_slice($b, 0, 3));
+        $sum = array_map(fn ($s) => ['wochen' => count($s['wochen'])] + $s, array_values($sum));
+        usort($sum, fn ($a, $b) => [$a['dienst'], $a['platz'], -$a['wochen'], $a['person']] <=> [$b['dienst'], $b['platz'], -$b['wochen'], $b['person']]);
+        $rules = ['' => 'gleichmäßig verteilen', 'target' => 'alle N Wochen (Ziel)', 'strict' => 'alle N Wochen (fest)', 'turnus' => 'feste Reihenfolge'];
+        $services = array_map(function (array $s) use ($rules): array {
+            $m = $this->teams->members($s['id']);
+            $n = fn (string $u): string => $m[$u]['name'] ?? $this->settings->displayName($u);
+            $places = fn (array $x): array => array_values(array_unique(array_map(fn ($p) => $s['positions'][$p - 1] ?? '', $x['allowed'] ?: array_keys(array_fill(1, count($s['positions']), 1)))));
+            return ['name' => $s['name'], 'plaetze' => $s['positions'], 'besetzung' => $s['period'] === 'week' ? 'eine Besetzung je Woche' : 'je Termin', 'verteilung' => $rules[$s['rhythm']],
+                'wochen' => in_array($s['rhythm'], ['target', 'strict'], true) ? $s['rhythmWeeks'] : null, 'mindestabstand_tage' => $s['minGapDays'],
+                'mitglieder' => array_values(array_map(fn ($x) => ['name' => $x['name'], 'aktiv' => $x['active'], 'plaetze' => $places($x)], $m)),
+                'nur_zusammen' => array_map(fn ($p) => $n($p['a']) . ' nur zusammen mit ' . $n($p['b']), $this->store->pairs($s['id'])),
+                'feste_gruppen' => array_map(fn ($t) => array_map($n, $t['uids']), $this->store->teams($s['id'])),
+                'reserve' => array_map($n, $this->teams->reserves($s['id']))];
+        }, array_values($this->teams->services()));
+        return ['lesen' => ['Dienstplan-Export. „dienste“, „einteilungen“ und „haeufigkeit“ sind zum Lesen da: wer ist wann eingeteilt, woher kommt es und warum.',
+            'Zum Einlesen auf einer anderen Nextcloud: Dienstplan → Mehr → Einstellungen → „Datei einlesen“. Dabei zählen nur „tables“, „config“, „prefs“, „accounts“ und „groups“.',
+            'Herkunft: ' . implode(' · ', OriginService::LABELS)],
+            'dienste' => $services, 'einteilungen' => array_column($rows, 3), 'haeufigkeit' => array_map(fn ($s) => ['dienst' => $s['dienst'], 'platz' => $s['platz'], 'person' => $s['person'], 'termine' => $s['termine'], 'wochen' => $s['wochen']], $sum)];
     }
 
     /** @return string[] Nextcloud-Gruppen, aus denen Mitglieder kommen */
@@ -112,7 +191,7 @@ class TransferService {
     private static function mapPeople(array &$data, callable $f): void {
         $one = fn ($u) => $u === null || $u === '' ? $u : $f((string)$u);
         $list = fn (array $l) => array_values(array_unique(array_map(fn ($u) => $f((string)$u), array_filter($l, fn ($u) => is_string($u) || is_int($u)))));
-        $cols = ['dp_members' => ['uid'], 'dp_pairs' => ['uid_a', 'uid_b'], 'dp_assign' => ['uid'], 'dp_turns' => ['uid'], 'dp_absence' => ['uid'], 'dp_told' => ['uid'],
+        $cols = ['dp_members' => ['uid'], 'dp_pairs' => ['uid_a', 'uid_b'], 'dp_assign' => ['uid', 'set_by'], 'dp_turns' => ['uid'], 'dp_absence' => ['uid'], 'dp_told' => ['uid'],
             'dp_swaps' => ['from_uid', 'to_uid', 'decided_by'], 'dp_services' => ['shared_owner']];
         foreach ($cols as $t => $names) {
             foreach ($data['tables'][$t] as &$r) {
@@ -122,7 +201,7 @@ class TransferService {
             }
             unset($r);
         }
-        foreach (['dp_services' => ['managers'], 'dp_teams' => ['uids'], 'dp_groups' => ['leaders', 'members'], 'dp_cast' => ['uids']] as $t => $names) {
+        foreach (['dp_services' => ['managers'], 'dp_teams' => ['uids'], 'dp_groups' => ['leaders', 'members'], 'dp_cast' => ['uids'], 'dp_swaps' => ['asked']] as $t => $names) {
             foreach ($data['tables'][$t] as &$r) {
                 foreach ($names as $c) {
                     if (($r[$c] ?? null) !== null) {

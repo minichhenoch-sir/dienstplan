@@ -233,10 +233,10 @@ class RebalanceService {
 
     /**
      * Vorschlag übernehmen. Hat sich der Plan seitdem geändert, wird nichts gespeichert.
-     * @param array $changes wie aus preview(): events, position, old, new
+     * @param array $changes wie aus preview(): events, position, old, new @param string $origin Herkunft, siehe OriginService
      * @return array<int,array{0:int,1:int}>|null geänderte Plätze [[Termin, Platz], …]; null = Plan hat sich geändert
      */
-    public function apply(int $sid, array $changes): ?array {
+    public function apply(int $sid, array $changes, string $by = '', string $origin = 'spread', string $reason = 'Plan angepasst, weil jemand dazugekommen ist oder aufgehört hat.'): ?array {
         $svc = $this->teams->service($sid);
         $slots = [];
         foreach ($changes as $c) {
@@ -258,9 +258,9 @@ class RebalanceService {
                 return null;
             }
         }
-        $this->store->atomic(function () use ($slots, $sid): void {
+        $this->store->atomic(function () use ($slots, $sid, $by, $origin, $reason): void {
             foreach ($slots as [$id, $pos, , $new]) {
-                $this->store->setAssignment($id, $sid, $pos, $new);
+                $this->store->setAssignment($id, $sid, $pos, $new, false, $origin, $reason, $by);
             }
         });
         return array_map(fn ($s) => [$s[0], $s[1]], $slots);

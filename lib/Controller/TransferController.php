@@ -23,8 +23,9 @@ class TransferController extends Controller {
         parent::__construct(Application::APP_ID, $request);
     }
 
-    public function export(): JSONResponse {
-        return new JSONResponse($this->transfer->export());
+    /** @param int $secrets 0 = ohne Passwörter und Zugänge */
+    public function export(int $secrets = 1): JSONResponse {
+        return new JSONResponse($this->transfer->export($secrets !== 0));
     }
 
     public function preview(array $file = []): JSONResponse {

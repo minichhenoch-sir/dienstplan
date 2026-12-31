@@ -447,6 +447,7 @@ class Store {
             'turnus' => $t === null ? null : (int)$t,
             'from' => ($r['date_from'] ?? null) ?: null,
             'until' => ($r['date_until'] ?? null) ?: null,
+            'reserve' => ($r['reserve'] ?? null) === null ? null : (int)$r['reserve'],
         ];
     }
 
@@ -466,7 +467,7 @@ class Store {
         $this->insert('dp_members', ['service_id' => $serviceId, 'uid' => $uid, 'experienced' => $experienced ? 1 : 0, 'active' => $active ? 1 : 0, 'manual' => $manual ? 1 : 0,
             'positions' => $positions ? json_encode(array_values($positions)) : null,
             'rhythm_weeks' => $keep['rhythmWeeks'] ?? null, 'rhythm_start' => $keep['rhythmStart'] ?? null, 'turnus' => $keep['turnus'] ?? null,
-            'date_from' => $keep['from'] ?? null, 'date_until' => $keep['until'] ?? null]);
+            'date_from' => $keep['from'] ?? null, 'date_until' => $keep['until'] ?? null, 'reserve' => $keep['reserve'] ?? null]);
     }
 
     /**
@@ -474,7 +475,7 @@ class Store {
      * @param array{rhythmWeeks?:?int,rhythmStart?:?string,turnus?:?int} $d nur die genannten Felder ändern
      */
     public function saveMemberRhythm(int $serviceId, string $uid, array $d): void {
-        $cols = ['rhythmWeeks' => 'rhythm_weeks', 'rhythmStart' => 'rhythm_start', 'turnus' => 'turnus', 'from' => 'date_from', 'until' => 'date_until'];
+        $cols = ['rhythmWeeks' => 'rhythm_weeks', 'rhythmStart' => 'rhythm_start', 'turnus' => 'turnus', 'from' => 'date_from', 'until' => 'date_until', 'reserve' => 'reserve'];
         $data = [];
         foreach ($cols as $k => $col) {
             if (array_key_exists($k, $d)) {
@@ -970,12 +971,31 @@ class Store {
         return $rows;
     }
 
-    /** @param bool $manual von Hand gesetzt (Verantwortliche) */
-    public function setAssignment(int $eventId, int $serviceId, int $position, ?string $uid, bool $manual = false): void {
+    /**
+     * @param bool $manual von Hand gesetzt (Verantwortliche)
+     * @param string $origin Herkunft, siehe OriginService::LABELS @param string $reason Grund in Worten @param string $by wer hat es ausgelöst
+     */
+    public function setAssignment(int $eventId, int $serviceId, int $position, ?string $uid, bool $manual = false, string $origin = '', string $reason = '', string $by = ''): void {
         $this->deleteWhere('dp_assign', ['event_id' => $eventId, 'service_id' => $serviceId, 'position' => $position]);
         if ($uid !== null && $uid !== '') {
-            $this->insert('dp_assign', ['event_id' => $eventId, 'service_id' => $serviceId, 'position' => $position, 'uid' => $uid, 'manual' => $manual ? 1 : 0]);
+            $this->insert('dp_assign', ['event_id' => $eventId, 'service_id' => $serviceId, 'position' => $position, 'uid' => $uid, 'manual' => $manual ? 1 : 0,
+                'origin' => $origin ?: null, 'reason' => $reason !== '' ? mb_substr($reason, 0, 500) : null, 'set_by' => $by !== '' ? $by : null, 'set_at' => time()]);
         }
+    }
+
+    /** Herkunft der Einteilungen: event_id => service_id => position => {origin, reason, by, at} */
+    public function origins(array $eventIds): array {
+        $out = [];
+        foreach (array_chunk(array_values(array_unique($eventIds)), 500) as $chunk) {
+            $qb = $this->db->getQueryBuilder();
+            $res = $qb->select('*')->from('dp_assign')->where($qb->expr()->in('event_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)))->executeQuery();
+            while ($r = $res->fetch()) {
+                $out[(int)$r['event_id']][(int)$r['service_id']][(int)$r['position']] = ['origin' => (string)($r['origin'] ?? ''), 'reason' => (string)($r['reason'] ?? ''),
+                    'by' => (string)($r['set_by'] ?? ''), 'at' => (int)($r['set_at'] ?? 0)];
+            }
+            $res->closeCursor();
+        }
+        return $out;
     }
 
     /** Von Hand gesetzte Plätze: event_id => service_id => position => true */
@@ -995,8 +1015,15 @@ class Store {
         return $out;
     }
 
-    public function clearAssignments(int $eventId, int $serviceId): void {
-        $this->deleteWhere('dp_assign', ['event_id' => $eventId, 'service_id' => $serviceId]);
+    /** @param int[] $keep diese Plätze bleiben, wie sie sind */
+    public function clearAssignments(int $eventId, int $serviceId, array $keep = []): void {
+        $qb = $this->db->getQueryBuilder();
+        $qb->delete('dp_assign')->where($qb->expr()->eq('event_id', $qb->createNamedParameter($eventId, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('service_id', $qb->createNamedParameter($serviceId, IQueryBuilder::PARAM_INT)));
+        if ($keep) {
+            $qb->andWhere($qb->expr()->notIn('position', $qb->createNamedParameter(array_values($keep), IQueryBuilder::PARAM_INT_ARRAY)));
+        }
+        $qb->executeStatement();
     }
 
     // ---- Wer dient? ----
@@ -1109,6 +1136,7 @@ class Store {
     // ---- Tausch / Abgabe ----
     private function swapRow(array $r): array {
         return [
+            'asked' => array_values(array_filter(self::json($r['asked'] ?? null), 'is_string')),
             'id' => (int)$r['id'], 'eventId' => (int)$r['event_id'], 'serviceId' => (int)$r['service_id'], 'position' => (int)$r['position'],
             'from' => $r['from_uid'], 'to' => $r['to_uid'],
             'otherEventId' => $r['other_event_id'] === null ? null : (int)$r['other_event_id'],
@@ -1123,6 +1151,19 @@ class Store {
     public function swap(int $id): ?array {
         $rows = $this->all('dp_swaps', ['id' => $id]);
         return $rows ? $this->swapRow($rows[0]) : null;
+    }
+
+    /**
+     * Abgegebener Dienst: Als Nächstes ist $to gefragt (null = niemand mehr von der Reserve).
+     * @param string[] $asked alle bisher Gefragten @return bool false = inzwischen erledigt oder schon jemand anders gefragt
+     */
+    public function askSwap(int $id, ?string $before, ?string $to, array $asked): bool {
+        $qb = $this->db->getQueryBuilder();
+        return $qb->update('dp_swaps')->set('to_uid', $qb->createNamedParameter($to, $this->type($to)))->set('asked', $qb->createNamedParameter(json_encode(array_values($asked))))
+            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
+            ->andWhere($qb->expr()->eq('status', $qb->createNamedParameter('open')))
+            ->andWhere($before === null ? $qb->expr()->isNull('to_uid') : $qb->expr()->eq('to_uid', $qb->createNamedParameter($before)))
+            ->executeStatement() > 0;
     }
 
     /** Offene Anfragen und erledigte seit $since. */

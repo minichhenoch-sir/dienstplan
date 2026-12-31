@@ -50,6 +50,7 @@ class ApiController extends Controller {
         private ChangeService $changes,
         private \OCP\IConfig $config,
         private \OCA\Dienstplan\Service\RebalanceService $rebalance,
+        private \OCA\Dienstplan\Service\ConflictService $conflicts,
     ) {
         parent::__construct(Application::APP_ID, $request);
         // Nextcloud-Konto oder Dienstplan-Zugang (Person ohne Konto)
@@ -549,7 +550,7 @@ class ApiController extends Controller {
         if (!$this->canService($serviceId)) {
             return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
         }
-        $done = $this->rebalance->apply($serviceId, $changes);
+        $done = $this->rebalance->apply($serviceId, $changes, $this->uid);
         if ($done === null) {
             return $this->bad('Der Plan hat sich inzwischen geändert – bitte den Vorschlag neu erstellen.');
         }
@@ -665,6 +666,31 @@ class ApiController extends Controller {
         }
         $this->teams->reset();
         return new JSONResponse(['ok' => true, 'uid' => $uid, 'name' => $name]);
+    }
+
+    /** Reserveliste eines Dienstes in der Reihenfolge, in der gefragt wird. Nur für die Reserve Hinzugefügte sind nicht aktiv. */
+    #[NoAdminRequired]
+    public function saveReserves(int $serviceId, array $uids = []): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $members = $this->teams->members($serviceId);
+        $uids = array_values(array_unique(array_filter($uids, fn ($u) => is_string($u) && $this->settings->personExists($u))));
+        $this->store->atomic(function () use ($serviceId, $uids, $members): void {
+            foreach ($uids as $i => $u) {
+                if (!isset($members[$u])) {
+                    $this->store->saveMember($serviceId, $u, true, false, true, []);
+                }
+                $this->store->saveMemberRhythm($serviceId, $u, ['reserve' => $i]);
+            }
+            foreach ($members as $u => $m) {
+                if ($m['reserve'] !== null && !in_array((string)$u, $uids, true)) {
+                    $this->store->saveMemberRhythm($serviceId, (string)$u, ['reserve' => null]);
+                }
+            }
+        });
+        $this->teams->reset();
+        return new JSONResponse(['ok' => true]);
     }
 
     #[NoAdminRequired]
@@ -1074,8 +1100,8 @@ class ApiController extends Controller {
         $ua = $this->store->slot($eventId, $serviceId, $a);
         $ub = $this->store->slot($eventId, $serviceId, $b);
         foreach ($week ? $this->plan->weekGroup($ev, $serviceId) : [$ev] as $g) {
-            $this->store->setAssignment($g['id'], $serviceId, $a, $ub, true);
-            $this->store->setAssignment($g['id'], $serviceId, $b, $ua, true);
+            $this->store->setAssignment($g['id'], $serviceId, $a, $ub, true, 'hand', 'Platz getauscht.', $this->uid);
+            $this->store->setAssignment($g['id'], $serviceId, $b, $ua, true, 'hand', 'Platz getauscht.', $this->uid);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $a, $this->uid);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $b, $this->uid);
         }
@@ -1132,7 +1158,7 @@ class ApiController extends Controller {
         }
         // Wochendienst: nur dieser Termin – außer ausdrücklich „für alle Termine dieser Woche“
         foreach ($week ? $this->plan->weekGroup($ev, $serviceId) : [$ev] as $g) {
-            $this->store->setAssignment($g['id'], $serviceId, $position, $uid === '' ? null : $uid, true);
+            $this->store->setAssignment($g['id'], $serviceId, $position, $uid === '' ? null : $uid, true, 'hand', '', $this->uid);
             $this->swaps->slotChangedByManager($g['id'], $serviceId, $position, $this->uid);
         }
         $this->changes->settle($this->uid, $week ? array_column($this->plan->weekGroup($ev, $serviceId), 'id') : [$eventId]);
@@ -1348,7 +1374,7 @@ class ApiController extends Controller {
                 $open[] = $c;
                 continue;
             }
-            $this->store->setAssignment($eventId, $c['service'], $c['position'], $new['uid']);
+            $this->store->setAssignment($eventId, $c['service'], $c['position'], $new['uid'], false, 'sub', 'Für ' . $c['name'] . ' (' . $c['why'] . ').', $this->uid);
             $this->swaps->slotChangedByManager($eventId, $c['service'], $c['position'], $this->uid);
             $done[] = ['label' => $c['label'], 'old' => $c['name'], 'new' => $new['name']];
         }
@@ -1526,6 +1552,37 @@ class ApiController extends Controller {
             $this->sync(); // wieder Entwurf → aus den Kalendern nehmen, bis neu freigegeben wird
         }
         return new JSONResponse($res);
+    }
+
+    /** Nach dem Vorschlag: Wer dran wäre, aber zur selben Zeit anderswo eingeteilt ist, tauscht mit dem Nächsten. Liefert alle Fälle. */
+    #[NoAdminRequired]
+    public function resolvePlan(string $from, string $to, array $services = []): JSONResponse {
+        $sids = $this->planServices($services);
+        if (!$sids) {
+            return $this->forbidden('Du bist für keinen Dienst verantwortlich.');
+        }
+        if (!($r = $this->range($from, $to))) {
+            return $this->bad('Bitte einen gültigen Zeitraum wählen.');
+        }
+        return new JSONResponse(['cases' => $this->conflicts->resolve($r[0], $r[1], $sids, $this->uid)]);
+    }
+
+    /** Einen automatischen Tausch zurücknehmen. @param array $changes wie im Fall: events, position, old, new */
+    #[NoAdminRequired]
+    public function undoResolve(int $serviceId, array $changes = []): JSONResponse {
+        if (!$this->canService($serviceId)) {
+            return $this->forbidden('Nur Verantwortliche dieses Dienstes.');
+        }
+        $back = array_map(fn ($c) => ['events' => (array)($c['events'] ?? []), 'position' => (int)($c['position'] ?? 0), 'old' => $c['new'] ?? null, 'new' => $c['old'] ?? null], array_filter($changes, 'is_array'));
+        $done = $this->rebalance->apply($serviceId, $back, $this->uid, 'sub', 'Automatischer Tausch zurückgenommen.');
+        if ($done === null) {
+            return $this->bad('Diese Termine haben sich inzwischen geändert – bitte von Hand ändern.');
+        }
+        foreach ($done as [$id, $pos]) {
+            $this->swaps->slotChangedByManager($id, $serviceId, $pos, $this->uid);
+        }
+        $this->changes->settle($this->uid, array_column($done, 0));
+        return new JSONResponse(['ok' => true]);
     }
 
     #[NoAdminRequired]

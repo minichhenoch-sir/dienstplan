@@ -17,12 +17,25 @@ class PlanContext {
     /** @var array<string,int[]> uid => Dienstbeginne in allen Diensten */
     public array $starts = [];
 
-    /** @param bool $week Wochen-Einträge (Mo–So) zählen nicht für den Mindestabstand */
-    public function record(string $uid, int $start, bool $week = false): void {
+    /** @var array<string,array<int,array<int,bool>>> uid => Dienst => Wochen mit Dienst (Belastung über alle Dienste) */
+    private array $weeks = [];
+
+    /** @param bool $week Wochen-Einträge (Mo–So) zählen nicht für den Mindestabstand @param int $sid Dienst */
+    public function record(string $uid, int $start, bool $week = false, int $sid = 0): void {
+        $this->weeks[$uid][$sid][intdiv($start - 345600, 604800)] = true; // Wochen ab Montag; auf die Stunde genau kommt es hier nicht an
         if ($week) {
             return;
         }
         $this->starts[$uid][] = $start;
+    }
+
+    /** In wie vielen Wochen hatte die Person andere Dienste als $sid? (je Dienst gezählt) */
+    public function load(string $uid, int $sid): int {
+        $n = 0;
+        foreach ($this->weeks[$uid] ?? [] as $s => $w) {
+            $n += $s === $sid ? 0 : count($w);
+        }
+        return $n;
     }
 
     /** Hat die Person (in irgendeinem Dienst) innerhalb von $days Tagen vor oder nach $start Dienst? */
